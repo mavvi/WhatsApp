@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>WhatsApp Yönetim Paneli</title>
+    <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+    <header class="header">
+        <div class="brand">WhatsApp Yönetim Paneli</div>
+        <div class="status-pill" id="statusPill">Durum: Bekleniyor</div>
+        <select id="themeSelect" class="theme-select">
+            <option value="theme-dark">Koyu</option>
+            <option value="theme-green">Yeşil</option>
+            <option value="theme-blue">Mavi</option>
+        </select>
+    </header>
+    <main class="grid">
+        <section class="card">
+            <h2>Bağlantı Durumu</h2>
+            <div class="status-row">
+                <div>Bağlı: <span id="connected">-</span></div>
+                <div>Durum: <span id="state">-</span></div>
+            </div>
+            <div class="counter-row">
+                <div class="counter">
+                    <div class="counter-label">Gönderilen</div>
+                    <div class="counter-value" id="sentCount">0</div>
+                </div>
+                <div class="counter">
+                    <div class="counter-label">Hata</div>
+                    <div class="counter-value" id="failedCount">0</div>
+                </div>
+                <div class="counter">
+                    <div class="counter-label">Bekleyen</div>
+                    <div class="counter-value" id="pendingCount">0</div>
+                </div>
+            </div>
+            <button id="resetBtn" class="primary">Oturumu Sıfırla</button>
+        </section>
+        <section class="card">
+            <h2>QR Kod</h2>
+            <div class="qr-wrap">
+                <img id="qrImage" alt="QR" />
+                <div class="qr-placeholder" id="qrPlaceholder">QR Bekleniyor</div>
+            </div>
+            <div class="hint">WhatsApp ile QR kodu okutun</div>
+        </section>
+        <section class="card">
+            <h2>Mesaj Gönder</h2>
+            <form id="textForm" class="form">
+                <input type="text" id="textPhone" placeholder="Telefon (90XXXXXXXXXX)" required />
+                <input type="text" id="textMessage" placeholder="Mesaj" required />
+                <button type="submit" class="primary">Gönder</button>
+            </form>
+            <h2>Medya Gönder</h2>
+            <form id="mediaForm" class="form" enctype="multipart/form-data">
+                <input type="text" id="mediaPhone" placeholder="Telefon (90XXXXXXXXXX)" required />
+                <input type="text" id="mediaCaption" placeholder="Açıklama" />
+                <input type="file" id="mediaFile" required />
+                <button type="submit" class="secondary">Medya Gönder</button>
+            </form>
+            <div id="toast" class="toast"></div>
+        </section>
+        <section class="card">
+            <h2>Canlı Log</h2>
+            <div id="logBox" class="log"></div>
+        </section>
+    </main>
+    <script src="/app.js"></script>
+</body>
+</html>
