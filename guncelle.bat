@@ -138,19 +138,31 @@ if "%NEEDS_NPM_INSTALL%"=="1" (
 :: 3. Mevcut ve son uyumlu Baileys surumunu karsilastir (7.x icinde --no-save ile guvenli guncelleme)
 set "CUR_VER=yok"
 set "LAT_VER="
-for /f "delims=" %%i in ('"%NODE_EXE%" -e "try{console.log(require('./node_modules/@whiskeysockets/baileys/package.json').version)}catch(e){console.log('yok')}"') do set "CUR_VER=%%i"
-for /f "delims=" %%i in ('call "%NPM_CMD%" view @whiskeysockets/baileys version 2^>nul') do set "LAT_VER=%%i"
+set "TMP_VER=%TEMP%\wa_baileys_ver_%RANDOM%.tmp"
 
-echo [*] Mevcut Baileys surumu : %CUR_VER%
-echo [*] En son Baileys surumu : %LAT_VER%
+"%NODE_EXE%" -p "require('./node_modules/@whiskeysockets/baileys/package.json').version" >"%TMP_VER%" 2>nul
+if exist "%TMP_VER%" (
+    set /p CUR_VER=<"%TMP_VER%"
+    del /q "%TMP_VER%" >nul 2>&1
+)
 
-if "%LAT_VER%"=="" (
+call "%NPM_CMD%" view @whiskeysockets/baileys version >"%TMP_VER%" 2>nul
+if exist "%TMP_VER%" (
+    set /p LAT_VER=<"%TMP_VER%"
+    del /q "%TMP_VER%" >nul 2>&1
+)
+
+echo [*] Mevcut Baileys surumu : !CUR_VER!
+echo [*] En son Baileys surumu : !LAT_VER!
+
+if "!LAT_VER!"=="" (
     echo [!] npm uzerinden Baileys surumu alinamadi.
 ) else (
-    for /f "delims=" %%r in ('"%NODE_EXE%" -e "const cur='%CUR_VER%', lat='%LAT_VER%'; const latMajor=parseInt(lat.split('.')[0],10); console.log((cur!==lat && latMajor===7)?'UPDATE':'SKIP');"') do set "ACT=%%r"
-    if "!ACT!"=="UPDATE" (
-        echo [*] Yeni uyumlu Baileys surumu yukleniyor: @whiskeysockets/baileys@%LAT_VER% ...
-        call "%NPM_CMD%" install @whiskeysockets/baileys@%LAT_VER% --no-save --no-audit --no-fund
+    set "LAT_MAJOR="
+    for /f "tokens=1 delims=." %%m in ("!LAT_VER!") do set "LAT_MAJOR=%%m"
+    if not "!CUR_VER!"=="!LAT_VER!" if "!LAT_MAJOR!"=="7" (
+        echo [*] Yeni uyumlu Baileys surumu yukleniyor: @whiskeysockets/baileys@!LAT_VER! ...
+        call "%NPM_CMD%" install @whiskeysockets/baileys@!LAT_VER! --no-save --no-audit --no-fund
         if !errorlevel! equ 0 (
             echo [+] Baileys basariyla guncellendi ^(package.json kirletilmeden^).
             set "NEEDS_RESTART=1"
