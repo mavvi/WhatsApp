@@ -15,27 +15,42 @@ Metin ve medya gönderimi, web yönetim paneli, canlı WhatsApp Web sürüm taki
 
 ## Yeni Bilgisayara Kurulum
 
-### 1. Ön Gereksinimler
-- **Node.js (LTS - v20+ önerilir):** https://nodejs.org adresinden sisteme kurun (veya taşınabilir `nodejs\` klasörünü proje dizinine koyun).
-- **Git for Windows:** https://git-scm.com/download/win
-
-### 2. Depoyu İndirme (Private Repo)
-Depo **Private** olduğu için klonlama sırasında GitHub kimlik doğrulaması gerekir. İlk klonlamada `--depth 1` kullanmanız eski büyük geçmiş dosyalarını indirmeden hızlı kurulum sağlar:
+### Yöntem 1 (Önerilen): Tek Komutluk PowerShell Kurulum / Yönetim Merkezi (`irm | iex`)
+Node.js ve Git **kurulu olmasa bile** yeni bir Windows bilgisayarda **Yönetici PowerShell** açıp aşağıdaki tek satırı çalıştırmanız yeterlidir:
 
 ```powershell
-git clone --depth 1 https://github.com/mavvi/WhatsApp.git C:\whatsapp
-cd C:\whatsapp
+$env:WA_TOKEN="BURAYA_TOKEN_YAZIN"; irm -Headers @{Authorization="Bearer $env:WA_TOKEN"} https://raw.githubusercontent.com/mavvi/WhatsApp/main/install.ps1 | iex
 ```
 
-> **Çoklu bilgisayar / otomatik güncelleme tavsiyesi:** Diğer bilgisayarlarda GitHub üzerinden **sadece bu repoya özel, `Contents: Read-only` yetkili bir Fine-grained Personal Access Token (PAT)** ile klonlamanız önerilir. Böylece Windows Görev Zamanlayıcı (`SYSTEM`) altında arka planda şifre sormadan `git pull` çalışır ve istemci makineler depoya yazma yetkisine sahip olmaz:
-> ```powershell
-> git clone --depth 1 https://x-access-token:TOKENINIZ@github.com/mavvi/WhatsApp.git C:\whatsapp
-> ```
+Açılan menüden `[1] Tam Kurulum` seçildiğinde otomatik olarak:
+- **Node.js LTS** ve **Git** kurulu değilse otomatik indirip sessiz kurar (`winget` veya doğrudan resmi MSI/EXE ile Windows Server dahil her sürümde çalışır).
+- Depoyu `--depth 1` ile hızlı klonlar ve `.env` dosyasını oluşturur.
+- `npm install` ile bağımlılıkları kurar.
+- Seçilen port için **Windows Güvenlik Duvarı (Firewall)** kuralını ekler.
+- PM2 servisini başlatır, **otomatik başlangıç** (`WhatsApp_API_AutoStart`) ve **haftalık otomatik güncelleme** (`WhatsApp_API_AutoUpdate`) görevlerini tanımlar.
+- `/health` sağlık kontrolü yapıp yerel + LAN adresini gösterir.
 
-### 3. Bağımlılıkların Kurulumu ve Servisin Başlatılması
-1. `kur.bat` dosyasını çalıştırın (PM2 dahil tüm Node paketlerini kurar).
-2. `servis_kur.bat` dosyasına sağ tıklayıp **Yönetici olarak çalıştır** deyin (PM2 servisini başlatır ve Windows açılışında otomatik başlatma görevi ekler).
-3. Tarayıcıdan `http://localhost:3000` adresini açıp QR kodu okutun.
+**Tamamen katılımsız (menüsüz) kurulum / güncelleme:**
+```powershell
+# Katilimsiz tam kurulum (ornek port 3000)
+$env:WA_ACTION="install"; $env:WA_PORT="3000"; $env:WA_TOKEN="BURAYA_TOKEN_YAZIN"; irm -Headers @{Authorization="Bearer $env:WA_TOKEN"} https://raw.githubusercontent.com/mavvi/WhatsApp/main/install.ps1 | iex
+
+# Katilimsiz guncelleme
+$env:WA_ACTION="update"; $env:WA_TOKEN="BURAYA_TOKEN_YAZIN"; irm -Headers @{Authorization="Bearer $env:WA_TOKEN"} https://raw.githubusercontent.com/mavvi/WhatsApp/main/install.ps1 | iex
+```
+
+### Yöntem 2: Manuel Kurulum
+
+1. **Ön Gereksinimler:** Node.js LTS (https://nodejs.org) ve Git for Windows (https://git-scm.com/download/win) kurun.
+2. **Depoyu Hızlı Klonlayın:**
+   ```powershell
+   git clone --depth 1 https://github.com/mavvi/WhatsApp.git C:\whatsapp
+   cd C:\whatsapp
+   ```
+3. **Kurulum ve Servis:**
+   - `kur.bat` çalıştırın.
+   - `servis_kur.bat` dosyasını **Yönetici olarak** çalıştırın.
+   - Tarayıcıdan `http://localhost:3000` adresini açıp QR kodu okutun.
 
 ---
 

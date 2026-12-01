@@ -1,0 +1,617 @@
+# ==============================================================================
+#  WhatsApp API - Kurulum, Guncelleme ve Yonetim Betigi (PowerShell)
+#  Kullanim (Private Repo):
+#    $env:WA_TOKEN="TOKEN"; irm -Headers @{Authorization="Bearer $env:WA_TOKEN"} https://raw.githubusercontent.com/mavvi/WhatsApp/main/install.ps1 | iex
+#  Katilimsiz (Otomatik Tam Kurulum):
+#    $env:WA_ACTION="install"; $env:WA_PORT="3000"; $env:WA_TOKEN="TOKEN"; irm -Headers @{Authorization="Bearer $env:WA_TOKEN"} https://raw.githubusercontent.com/mavvi/WhatsApp/main/install.ps1 | iex
+# ==============================================================================
+
+$ErrorActionPreference = "Stop"
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+
+# --- VARSAYILAN AYARLAR ---
+$script:RepoUrl      = if ($env:WA_REPO)   { $env:WA_REPO }   else { "https://github.com/mavvi/WhatsApp.git" }
+$script:InstallDir   = if ($env:WA_DIR)    { $env:WA_DIR }    else { "C:\whatsapp" }
+$script:DefaultPort  = if ($env:WA_PORT)   { $env:WA_PORT }   else { "3000" }
+$script:GitHubToken  = if ($env:WA_TOKEN)  { $env:WA_TOKEN }  else { "" }
+$script:AutoAction   = if ($env:WA_ACTION) { $env:WA_ACTION.ToLower() } else { "" }
+
+# --- YARDIMCI FONKSIYONLAR ---
+function Write-Title($text) {
+    Write-Host ""
+    Write-Host "================================================================" -ForegroundColor Cyan
+    Write-Host "  $text" -ForegroundColor White
+    Write-Host "================================================================" -ForegroundColor Cyan
+}
+
+function Write-Info($text)    { Write-Host "[*] $text" -ForegroundColor Cyan }
+function Write-Ok($text)      { Write-Host "[+] $text" -ForegroundColor Green }
+function Write-Warn($text)    { Write-Host "[!] $text" -ForegroundColor Yellow }
+function Write-Err($text)     { Write-Host "[HATA] $text" -ForegroundColor Red }
+
+function Test-IsAdmin {
+    $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $p  = New-Object Security.Principal.WindowsPrincipal($id)
+    return $p.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
+function Require-Admin {
+    if (-not (Test-IsAdmin)) {
+        Write-Err "Bu islem Yonetici (Administrator) yetkisi gerektirir!"
+        Write-Warn "Lutfen PowerShell'i 'Yonetici Olarak Calistir' secenegiyle acip tekrar deneyin."
+        return $false
+    }
+    return $true
+}
+
+function Refresh-SessionPath {
+    $machinePath = [Environment]::GetEnvironmentVariable("Path", "Machine")
+    $userPath    = [Environment]::GetEnvironmentVariable("Path", "User")
+    $extra = @()
+    $localNode = Join-Path $script:InstallDir "nodejs"
+    if (Test-Path (Join-Path $localNode "node.exe")) { $extra += $localNode }
+    foreach ($p in @("C:\Program Files\nodejs", "C:\Program Files\Git\cmd", "C:\Program Files (x86)\Git\cmd")) {
+        if (Test-Path $p) { $extra += $p }
+    }
+    $parts = @($extra) + ($machinePath -split ";") + ($userPath -split ";") | Where-Object { $_ -and $_.Trim() -ne "" } | Select-Object -Unique
+    $env:Path = ($parts -join ";")
+}
+
+function Get-NodeInfo {
+    Refresh-SessionPath
+    $localNode = Join-Path $script:InstallDir "nodejs\node.exe"
+    if (Test-Path $localNode) {
+        $ver = (& $localNode -v 2>$null)
+        return @{ Found = $true; Path = $localNode; Version = $ver; Local = $true }
+    }
+    $cmd = Get-Command node -ErrorAction SilentlyContinue
+    if ($cmd) {
+        $ver = (& $cmd.Source -v 2>$null)
+        return @{ Found = $true; Path = $cmd.Source; Version = $ver; Local = $false }
+    }
+    return @{ Found = $false; Path = $null; Version = "Kurulu degil"; Local = $false }
+}
+
+function Get-GitInfo {
+    Refresh-SessionPath
+    $cmd = Get-Command git -ErrorAction SilentlyContinue
+    if ($cmd) {
+        $ver = (& $cmd.Source --version 2>$null)
+        return @{ Found = $true; Path = $cmd.Source; Version = $ver }
+    }
+    return @{ Found = $false; Path = $null; Version = "Kurulu degil" }
+}
+
+function Read-EnvMap($dir) {
+    $map = @{}
+    $envFile = Join-Path $dir ".env"
+    if (Test-Path $envFile) {
+        foreach ($line in Get-Content $envFile -ErrorAction SilentlyContinue) {
+            if ($line -match '^\s*#' -or $line -match '^\s*$') { continue }
+            $idx = $line.IndexOf('=')
+            if ($idx -gt 0) {
+                $k = $line.Substring(0, $idx).Trim()
+                $v = $line.Substring($idx + 1).Trim()
+                $map[$k] = $v
+            }
+        }
+    }
+    return $map
+}
+
+function Write-EnvFile($dir, $port, $repo, $token) {
+    $envFile = Join-Path $dir ".env"
+    $content = @(
+        "# Makineye ozel ayarlar (bu dosya Git'e gonderilmez)"
+        "PORT=$port"
+        ""
+        "# Otomatik Git guncellemesi (guncelle.bat) icin sadece okuma yetkili GitHub token"
+        "GITHUB_REPO=$repo"
+        "GITHUB_TOKEN=$token"
+    )
+    Set-Content -Path $envFile -Value $content -Encoding ASCII
+    Write-Ok ".env dosyasi kaydedildi: $envFile (PORT=$port)"
+}
+
+function Get-EffectiveToken {
+    if ($script:GitHubToken) { return $script:GitHubToken }
+    $envMap = Read-EnvMap $script:InstallDir
+    if ($envMap.ContainsKey("GITHUB_TOKEN") -and $envMap["GITHUB_TOKEN"]) {
+        $script:GitHubToken = $envMap["GITHUB_TOKEN"]
+        return $script:GitHubToken
+    }
+    if ($script:AutoAction) { return "" }
+    Write-Host ""
+    Write-Warn "Private repo erisimi icin GitHub Read-Only Token (PAT) gerekli."
+    $entered = Read-Host "GitHub Token (bos birakilirsa mevcut Git kimligi kullanilir)"
+    if ($entered) { $script:GitHubToken = $entered.Trim() }
+    return $script:GitHubToken
+}
+
+function Get-EffectivePort {
+    $envMap = Read-EnvMap $script:InstallDir
+    if ($envMap.ContainsKey("PORT") -and $envMap["PORT"]) { return $envMap["PORT"] }
+    return $script:DefaultPort
+}
+
+function Get-LanIP {
+    try {
+        $ip = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+            Where-Object { $_.IPAddress -notlike "127.*" -and $_.IPAddress -notlike "169.254.*" -and $_.PrefixOrigin -ne "WellKnown" } |
+            Select-Object -First 1 -ExpandProperty IPAddress
+        if ($ip) { return $ip }
+    } catch {}
+    return "localhost"
+}
+
+function Invoke-GitWithAuth([string[]]$GitArgs, [string]$WorkDir = "") {
+    $env:GIT_TERMINAL_PROMPT = "0"
+    $fullArgs = @()
+    $tok = $script:GitHubToken
+    if ($tok) {
+        $fullArgs += "-c"
+        $fullArgs += "credential.helper="
+        $fullArgs += "-c"
+        $fullArgs += "url.https://x-access-token:$tok@github.com/.insteadOf=https://github.com/"
+    }
+    $fullArgs += $GitArgs
+
+    if ($WorkDir) {
+        Push-Location $WorkDir
+        try {
+            & git @fullArgs
+            return $LASTEXITCODE
+        } finally {
+            Pop-Location
+        }
+    } else {
+        & git @fullArgs
+        return $LASTEXITCODE
+    }
+}
+
+# --- SISTEM GEREKSINIMLERI KURULUMU (NODE.JS LTS + GIT) ---
+function Install-NodeJS {
+    $info = Get-NodeInfo
+    if ($info.Found) {
+        $major = 0
+        if ($info.Version -match 'v(\d+)') { $major = [int]$Matches[1] }
+        if ($major -ge 18) {
+            Write-Ok "Node.js zaten kurulu: $($info.Version) ($($info.Path))"
+            return $true
+        }
+        Write-Warn "Eski Node.js surumu tespit edildi ($($info.Version)). LTS surumune yukseltiliyor..."
+    }
+
+    if (-not (Require-Admin)) { return $false }
+
+    # 1. Yontem: winget varsa kullan
+    $winget = Get-Command winget -ErrorAction SilentlyContinue
+    if ($winget) {
+        Write-Info "Node.js LTS winget ile kuruluyor..."
+        & winget install -e --id OpenJS.NodeJS.LTS --silent --accept-package-agreements --accept-source-agreements
+        Refresh-SessionPath
+        if ((Get-NodeInfo).Found) {
+            Write-Ok "Node.js LTS kuruldu: $((Get-NodeInfo).Version)"
+            return $true
+        }
+        Write-Warn "winget kurulumu dogrulanamadi, resmi MSI kurulumuna geciliyor..."
+    }
+
+    # 2. Yontem: Resmi nodejs.org MSI (Windows Server dahil tum sistemlerde calisir)
+    try {
+        Write-Info "Resmi nodejs.org uzerinden son LTS surumu sorgulaniyor..."
+        $releases = Invoke-RestMethod -Uri "https://nodejs.org/dist/index.json" -TimeoutSec 30
+        $lts = $releases | Where-Object { $_.lts -and $_.lts -ne $false } | Select-Object -First 1
+        if (-not $lts) { throw "LTS surumu bulunamadi" }
+
+        $arch = if ([Environment]::Is64BitOperatingSystem) { "x64" } else { "x86" }
+        $msiName = "node-$($lts.version)-$arch.msi"
+        $msiUrl  = "https://nodejs.org/dist/$($lts.version)/$msiName"
+        $msiPath = Join-Path $env:TEMP $msiName
+
+        Write-Info "Indiriliyor: $msiUrl"
+        Invoke-WebRequest -Uri $msiUrl -OutFile $msiPath -UseBasicParsing -TimeoutSec 180
+
+        Write-Info "Node.js $($lts.version) sessiz kuruluyor..."
+        $proc = Start-Process -FilePath "msiexec.exe" -ArgumentList "/i `"$msiPath`" /qn /norestart" -Wait -PassThru
+        Remove-Item $msiPath -Force -ErrorAction SilentlyContinue
+
+        if ($proc.ExitCode -ne 0 -and $proc.ExitCode -ne 3010) {
+            throw "msiexec cikis kodu: $($proc.ExitCode)"
+        }
+
+        Refresh-SessionPath
+        $after = Get-NodeInfo
+        if ($after.Found) {
+            Write-Ok "Node.js LTS basariyla kuruldu: $($after.Version)"
+            return $true
+        }
+        throw "Kurulum sonrasi node.exe bulunamadi"
+    } catch {
+        Write-Err "Node.js kurulumu basarisiz: $($_.Exception.Message)"
+        return $false
+    }
+}
+
+function Install-GitForWindows {
+    $info = Get-GitInfo
+    if ($info.Found) {
+        Write-Ok "Git zaten kurulu: $($info.Version)"
+        return $true
+    }
+
+    if (-not (Require-Admin)) { return $false }
+
+    # 1. Yontem: winget varsa kullan
+    $winget = Get-Command winget -ErrorAction SilentlyContinue
+    if ($winget) {
+        Write-Info "Git for Windows winget ile kuruluyor..."
+        & winget install -e --id Git.Git --silent --accept-package-agreements --accept-source-agreements
+        Refresh-SessionPath
+        if ((Get-GitInfo).Found) {
+            Write-Ok "Git kuruldu: $((Get-GitInfo).Version)"
+            return $true
+        }
+        Write-Warn "winget kurulumu dogrulanamadi, resmi Git kurulum dosyasina geciliyor..."
+    }
+
+    # 2. Yontem: GitHub Releases uzerinden resmi 64-bit/32-bit kurulum
+    try {
+        Write-Info "Git for Windows son surumu sorgulaniyor..."
+        $headers = @{ "User-Agent" = "WhatsApp-API-Installer" }
+        $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/git-for-windows/git/releases/latest" -Headers $headers -TimeoutSec 30
+        $pattern = if ([Environment]::Is64BitOperatingSystem) { '^Git-.*-64-bit\.exe$' } else { '^Git-.*-32-bit\.exe$' }
+        $asset = $rel.assets | Where-Object { $_.name -match $pattern } | Select-Object -First 1
+        if (-not $asset) { throw "Git kurulum paketi bulunamadi" }
+
+        $exePath = Join-Path $env:TEMP $asset.name
+        Write-Info "Indiriliyor: $($asset.name)"
+        Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $exePath -UseBasicParsing -TimeoutSec 180
+
+        Write-Info "Git sessiz kuruluyor..."
+        $proc = Start-Process -FilePath $exePath -ArgumentList "/VERYSILENT /NORESTART /NOCANCEL /SP-" -Wait -PassThru
+        Remove-Item $exePath -Force -ErrorAction SilentlyContinue
+
+        if ($proc.ExitCode -ne 0) {
+            throw "Git kurulum cikis kodu: $($proc.ExitCode)"
+        }
+
+        Refresh-SessionPath
+        $after = Get-GitInfo
+        if ($after.Found) {
+            Write-Ok "Git basariyla kuruldu: $($after.Version)"
+            return $true
+        }
+        throw "Kurulum sonrasi git.exe bulunamadi"
+    } catch {
+        Write-Err "Git kurulumu basarisiz: $($_.Exception.Message)"
+        return $false
+    }
+}
+
+# --- FIREWALL & ZAMANLANMIS GOREVLER ---
+function Ensure-FirewallRule($port) {
+    if (-not (Test-IsAdmin)) {
+        Write-Warn "Yonetici yetkisi olmadigi icin Firewall kurali atlandi."
+        return
+    }
+    try {
+        $ruleName = "WhatsApp API (Port $port)"
+        # Eski WhatsApp API port kurallarini temizle (port degistiyse)
+        Get-NetFirewallRule -DisplayName "WhatsApp API (Port *)" -ErrorAction SilentlyContinue |
+            Where-Object { $_.DisplayName -ne $ruleName } |
+            Remove-NetFirewallRule -ErrorAction SilentlyContinue
+
+        $existing = Get-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue
+        if (-not $existing) {
+            New-NetFirewallRule -DisplayName $ruleName -Direction Inbound -Protocol TCP -LocalPort ([int]$port) -Action Allow -Profile Domain,Private | Out-Null
+            Write-Ok "Windows Guvenlik Duvari kurali eklendi: TCP $port (Domain/Private)"
+        } else {
+            Write-Ok "Windows Guvenlik Duvari kurali zaten mevcut: TCP $port"
+        }
+    } catch {
+        Write-Warn "Firewall kurali eklenemedi: $($_.Exception.Message)"
+    }
+}
+
+function Register-ScheduledTasks {
+    if (-not (Require-Admin)) { return $false }
+
+    $pm2Home = Join-Path $script:InstallDir ".pm2"
+    $autoStartBat = Join-Path $script:InstallDir "otostart.bat"
+    $updateBat    = Join-Path $script:InstallDir "guncelle.bat"
+
+    Write-Info "Otomatik baslangic gorevi kaydediliyor (WhatsApp_API_AutoStart)..."
+    & schtasks /create /tn "WhatsApp_API_AutoStart" /sc ONSTART /ru "SYSTEM" /tr "cmd.exe /c set PM2_HOME=$pm2Home && `"$autoStartBat`"" /f | Out-Null
+    if ($LASTEXITCODE -eq 0) { Write-Ok "WhatsApp_API_AutoStart olusturuldu (Sistem acilisinda)." }
+    else { Write-Warn "WhatsApp_API_AutoStart olusturulamadi." }
+
+    Write-Info "Haftalik otomatik guncelleme gorevi kaydediliyor (WhatsApp_API_AutoUpdate)..."
+    & schtasks /create /tn "WhatsApp_API_AutoUpdate" /sc WEEKLY /d SUN /st 04:00 /ru "SYSTEM" /tr "cmd.exe /c `"$updateBat`" --auto" /f | Out-Null
+    if ($LASTEXITCODE -eq 0) { Write-Ok "WhatsApp_API_AutoUpdate olusturuldu (Her Pazar 04:00)." }
+    else { Write-Warn "WhatsApp_API_AutoUpdate olusturulamadi." }
+
+    return $true
+}
+
+function Start-OrRestart-Service {
+    Refresh-SessionPath
+    $env:PM2_HOME = Join-Path $script:InstallDir ".pm2"
+    $pm2Cmd = Join-Path $script:InstallDir "node_modules\.bin\pm2.cmd"
+    $serverJs = Join-Path $script:InstallDir "server.js"
+
+    if (-not (Test-Path $pm2Cmd)) {
+        Write-Err "PM2 bulunamadi ($pm2Cmd). Once npm install calistirilmali."
+        return $false
+    }
+
+    Write-Info "server.js sozdizimi kontrol ediliyor..."
+    $nodeInfo = Get-NodeInfo
+    & $nodeInfo.Path --check $serverJs
+    if ($LASTEXITCODE -ne 0) {
+        Write-Err "server.js sozdizimi hatasi! Servis baslatilmadi."
+        return $false
+    }
+
+    Write-Info "PM2 uzerinde whatsapp-api baslatiliyor / yenileniyor..."
+    Push-Location $script:InstallDir
+    try {
+        & cmd.exe /c "`"$pm2Cmd`" describe whatsapp-api >nul 2>&1"
+        if ($LASTEXITCODE -eq 0) {
+            & cmd.exe /c "`"$pm2Cmd`" restart whatsapp-api --update-env"
+        } else {
+            & cmd.exe /c "`"$pm2Cmd`" start `"$serverJs`" --name whatsapp-api"
+        }
+        & cmd.exe /c "`"$pm2Cmd`" save"
+    } finally {
+        Pop-Location
+    }
+
+    Write-Ok "Servis calistirildi ve PM2 kaydi guncellendi."
+    return $true
+}
+
+function Show-HealthCheck($openBrowser = $false) {
+    $port = Get-EffectivePort
+    $lanIp = Get-LanIP
+    Write-Info "Sunucu saglik kontrolu bekleniyor (http://localhost:$port/health)..."
+
+    $ok = $false
+    for ($i = 0; $i -lt 10; $i++) {
+        Start-Sleep -Seconds 1
+        try {
+            $h = Invoke-RestMethod -Uri "http://localhost:$port/health" -TimeoutSec 3
+            Write-Ok "Sunucu AKTIF!"
+            Write-Host "    Durum      : $($h.state) (Bagli: $($h.connected))" -ForegroundColor White
+            Write-Host "    WA Web     : v$($h.waVersion)" -ForegroundColor White
+            Write-Host "    Yerel URL  : http://localhost:$port" -ForegroundColor Green
+            Write-Host "    Ag (LAN)   : http://${lanIp}:$port" -ForegroundColor Green
+            $ok = $true
+            break
+        } catch {}
+    }
+
+    if (-not $ok) {
+        Write-Warn "Saglik kontrolune henuz yanit alinamadi. 'servis.bat log' ile loglari inceleyebilirsiniz."
+    } elseif ($openBrowser) {
+        Start-Process "http://localhost:$port"
+    }
+}
+
+# --- ANA ISLEMLER ---
+function Invoke-FullInstall {
+    Write-Title "TAM KURULUM BASLATILIYOR"
+    if (-not (Require-Admin)) { return }
+
+    # 1. Node.js + Git
+    if (-not (Install-NodeJS))        { return }
+    if (-not (Install-GitForWindows)) { return }
+
+    # 2. Hedef klasor ve port/token ayarlari
+    if (-not $script:AutoAction) {
+        $dirIn = Read-Host "Kurulum klasoru [$($script:InstallDir)]"
+        if ($dirIn) { $script:InstallDir = $dirIn.Trim() }
+    }
+
+    $port = Get-EffectivePort
+    if (-not $script:AutoAction) {
+        $portIn = Read-Host "Sunucu portu [$port]"
+        if ($portIn) { $port = $portIn.Trim() }
+    }
+
+    $tok = Get-EffectiveToken
+
+    # 3. Git clone (hizli --depth 1) veya mevcut repo guncelle
+    if (Test-Path (Join-Path $script:InstallDir ".git")) {
+        Write-Info "Mevcut Git deposu bulundu, guncelleniyor..."
+        $rc = Invoke-GitWithAuth -GitArgs @("fetch", "origin", "main") -WorkDir $script:InstallDir
+        if ($rc -eq 0) {
+            Invoke-GitWithAuth -GitArgs @("pull", "--ff-only", "origin", "main") -WorkDir $script:InstallDir | Out-Null
+        }
+    } else {
+        if ((Test-Path $script:InstallDir) -and (Get-ChildItem $script:InstallDir -Force | Measure-Object).Count -gt 0) {
+            Write-Warn "$($script:InstallDir) klasoru bos degil ve .git icermiyor."
+            Write-Info "Mevcut klasor git deposuna baglaniyor (baileys_auth_info ve .env korunur)..."
+            Invoke-GitWithAuth -GitArgs @("init", "-b", "main") -WorkDir $script:InstallDir | Out-Null
+            Invoke-GitWithAuth -GitArgs @("remote", "add", "origin", $script:RepoUrl) -WorkDir $script:InstallDir | Out-Null
+            $rc = Invoke-GitWithAuth -GitArgs @("fetch", "--depth", "1", "origin", "main") -WorkDir $script:InstallDir
+            if ($rc -ne 0) { Write-Err "GitHub'a baglanilamadi. Token/ag ayarlarini kontrol edin."; return }
+            Invoke-GitWithAuth -GitArgs @("reset", "--hard", "origin/main") -WorkDir $script:InstallDir | Out-Null
+        } else {
+            Write-Info "Depo hizli klonlaniyor (--depth 1): $($script:InstallDir)"
+            $rc = Invoke-GitWithAuth -GitArgs @("clone", "--depth", "1", $script:RepoUrl, $script:InstallDir)
+            if ($rc -ne 0) {
+                Write-Err "Git clone basarisiz oldu! Token ve internet baglantisini kontrol edin."
+                return
+            }
+        }
+        Write-Ok "Kodlar indirildi."
+    }
+
+    # 4. .env dosyasi olustur / guncelle
+    Write-EnvFile -dir $script:InstallDir -port $port -repo $script:RepoUrl -token $tok
+
+    # 5. npm install
+    Write-Info "Bagimliliklar kuruluyor (npm install)..."
+    Refresh-SessionPath
+    $npmCmd = if (Test-Path (Join-Path $script:InstallDir "nodejs\npm.cmd")) { Join-Path $script:InstallDir "nodejs\npm.cmd" } else { "npm" }
+    Push-Location $script:InstallDir
+    try {
+        & cmd.exe /c "`"$npmCmd`" install --no-audit --no-fund"
+        if ($LASTEXITCODE -ne 0) { Write-Err "npm install basarisiz oldu!"; return }
+    } finally {
+        Pop-Location
+    }
+    Write-Ok "Bagimliliklar kuruldu."
+
+    # 6. Firewall + PM2 + Zamanlanmis Gorevler
+    Ensure-FirewallRule $port
+    if (-not (Start-OrRestart-Service)) { return }
+    Register-ScheduledTasks | Out-Null
+
+    # 7. Saglik kontrolu
+    Show-HealthCheck -openBrowser (-not [bool]$script:AutoAction)
+    Write-Ok "TAM KURULUM BASARIYLA TAMAMLANDI!"
+}
+
+function Invoke-UpdateOnly {
+    Write-Title "GUNCELLEME VE BAKIM"
+    if (-not (Test-Path $script:InstallDir)) {
+        Write-Err "Kurulum klasoru bulunamadi: $($script:InstallDir). Once [1] Tam Kurulum yapin."
+        return
+    }
+
+    # Token varsa .env'de eksikse tamamla
+    $envMap = Read-EnvMap $script:InstallDir
+    if ($script:GitHubToken -and (-not $envMap.ContainsKey("GITHUB_TOKEN") -or -not $envMap["GITHUB_TOKEN"])) {
+        $port = Get-EffectivePort
+        Write-EnvFile -dir $script:InstallDir -port $port -repo $script:RepoUrl -token $script:GitHubToken
+    }
+
+    $updateBat = Join-Path $script:InstallDir "guncelle.bat"
+    if (Test-Path $updateBat) {
+        Write-Info "guncelle.bat calistiriliyor..."
+        & cmd.exe /c "`"$updateBat`" --auto"
+    } else {
+        Write-Warn "guncelle.bat bulunamadi, dogrudan git pull uygulaniyor..."
+        Get-EffectiveToken | Out-Null
+        Invoke-GitWithAuth -GitArgs @("fetch", "origin", "main") -WorkDir $script:InstallDir | Out-Null
+        Invoke-GitWithAuth -GitArgs @("pull", "--ff-only", "origin", "main") -WorkDir $script:InstallDir | Out-Null
+        Start-OrRestart-Service | Out-Null
+    }
+
+    Show-HealthCheck -openBrowser $false
+}
+
+function Invoke-EditSettings {
+    Write-Title "AYARLAR (.env & FIREWALL)"
+    if (-not (Test-Path $script:InstallDir)) {
+        Write-Err "Kurulum klasoru bulunamadi: $($script:InstallDir)"
+        return
+    }
+    $envMap = Read-EnvMap $script:InstallDir
+    $curPort = if ($envMap["PORT"]) { $envMap["PORT"] } else { "3000" }
+    $curTok  = if ($envMap["GITHUB_TOKEN"]) { $envMap["GITHUB_TOKEN"] } else { $script:GitHubToken }
+
+    $newPort = Read-Host "Yeni Port [$curPort]"
+    if (-not $newPort) { $newPort = $curPort }
+
+    $tokMask = if ($curTok.Length -gt 12) { $curTok.Substring(0, 12) + "..." } else { "(tanimsiz)" }
+    $newTok = Read-Host "Yeni GitHub Token [$tokMask] (degistirmemek icin Enter)"
+    if (-not $newTok) { $newTok = $curTok } else { $script:GitHubToken = $newTok.Trim() }
+
+    Write-EnvFile -dir $script:InstallDir -port $newPort.Trim() -repo $script:RepoUrl -token $newTok
+    Ensure-FirewallRule $newPort.Trim()
+    Start-OrRestart-Service | Out-Null
+    Show-HealthCheck -openBrowser $false
+}
+
+function Invoke-Repair {
+    Write-Title "ONARIM (OTURUM KORUNARAK)"
+    if (-not (Test-Path $script:InstallDir)) {
+        Write-Err "Kurulum klasoru bulunamadi: $($script:InstallDir)"
+        return
+    }
+    Refresh-SessionPath
+    $env:PM2_HOME = Join-Path $script:InstallDir ".pm2"
+    $pm2Cmd = Join-Path $script:InstallDir "node_modules\.bin\pm2.cmd"
+    if (Test-Path $pm2Cmd) {
+        Write-Info "Mevcut PM2 surecleri durduruluyor..."
+        & cmd.exe /c "`"$pm2Cmd`" kill >nul 2>&1"
+    }
+
+    $nm = Join-Path $script:InstallDir "node_modules"
+    if (Test-Path $nm) {
+        Write-Info "node_modules temizleniyor (baileys_auth_info ve .env korunur)..."
+        Remove-Item $nm -Recurse -Force -ErrorAction SilentlyContinue
+    }
+
+    $npmCmd = if (Test-Path (Join-Path $script:InstallDir "nodejs\npm.cmd")) { Join-Path $script:InstallDir "nodejs\npm.cmd" } else { "npm" }
+    Write-Info "Temiz npm install calistiriliyor..."
+    Push-Location $script:InstallDir
+    try {
+        & cmd.exe /c "`"$npmCmd`" install --no-audit --no-fund"
+    } finally {
+        Pop-Location
+    }
+
+    Start-OrRestart-Service | Out-Null
+    Show-HealthCheck -openBrowser $false
+}
+
+# --- KATILIMSIZ (UNATTENDED) MOD ---
+if ($script:AutoAction) {
+    switch ($script:AutoAction) {
+        "install"  { Invoke-FullInstall }
+        "update"   { Invoke-UpdateOnly }
+        "prereqs"  { Install-NodeJS | Out-Null; Install-GitForWindows | Out-Null }
+        "schedule" { Register-ScheduledTasks | Out-Null }
+        "repair"   { Invoke-Repair }
+        "status"   { Show-HealthCheck -openBrowser $false }
+        default    { Write-Err "Gecersiz WA_ACTION: $($script:AutoAction) (install|update|prereqs|schedule|repair|status)" }
+    }
+    return
+}
+
+# --- INTERAKTIF MENU ---
+while ($true) {
+    $nodeInfo = Get-NodeInfo
+    $gitInfo  = Get-GitInfo
+    $installed = Test-Path (Join-Path $script:InstallDir "server.js")
+    $port     = Get-EffectivePort
+    $isAdm    = if (Test-IsAdmin) { "Evet" } else { "Hayir (Bazi adimlar icin Yonetici gerekir)" }
+
+    Write-Title "WhatsApp API - Kurulum ve Yonetim Merkezi"
+    Write-Host "  Kurulum Dizini : $($script:InstallDir) ($(if ($installed) { 'Kurulu' } else { 'Kurulu degil' }))" -ForegroundColor Gray
+    Write-Host "  Node.js        : $($nodeInfo.Version)" -ForegroundColor Gray
+    Write-Host "  Git            : $($gitInfo.Version)" -ForegroundColor Gray
+    Write-Host "  Port           : $port" -ForegroundColor Gray
+    Write-Host "  Yonetici Modu  : $isAdm" -ForegroundColor Gray
+    Write-Host ""
+    Write-Host "  [1] Tam Kurulum (Yeni PC: Node.js + Git + Repo + .env + Firewall + Servis)" -ForegroundColor Green
+    Write-Host "  [2] Guncelleme ve Bakim (Git Pull + Baileys + Log Temizligi + Restart)" -ForegroundColor Cyan
+    Write-Host "  [3] Sadece Sistem Gereksinimleri Kur (Node.js LTS + Git)" -ForegroundColor White
+    Write-Host "  [4] Ayarlar (.env Port / GitHub Token Degistir + Firewall)" -ForegroundColor White
+    Write-Host "  [5] Windows Otomatik Baslangic & Haftalik Guncelleme Gorevlerini Kur" -ForegroundColor White
+    Write-Host "  [6] Durum, Saglik Kontrolu ve Yonetim Panelini Ac" -ForegroundColor White
+    Write-Host "  [7] Onarim (Temiz npm install + PM2 Yeniden Kur, Oturumu Koru)" -ForegroundColor Yellow
+    Write-Host "  [0] Cikis" -ForegroundColor DarkGray
+    Write-Host ""
+
+    $choice = Read-Host "Seciminiz"
+    switch ($choice) {
+        "1" { Invoke-FullInstall }
+        "2" { Invoke-UpdateOnly }
+        "3" { Install-NodeJS | Out-Null; Install-GitForWindows | Out-Null }
+        "4" { Invoke-EditSettings }
+        "5" { Register-ScheduledTasks | Out-Null }
+        "6" { Show-HealthCheck -openBrowser $true }
+        "7" { Invoke-Repair }
+        "0" { Write-Info "Cikiliyor..."; return }
+        default { Write-Warn "Gecersiz secim!" }
+    }
+
+    Write-Host ""
+    Read-Host "Menuye donmek icin Enter'a basin" | Out-Null
+}
