@@ -2,5 +2,9 @@ node_modules/
 .env
 baileys_auth_info/
 uploads/
+.pm2/
+wa_version_cache.json
 *.log
 .DS_Store
+nodejs/pm2*
+nodejs/forever*
