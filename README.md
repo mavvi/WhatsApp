@@ -36,10 +36,10 @@ Açılan menüden `[1] Tam Kurulum` seçildiğinde otomatik olarak:
 
 **Tamamen katılımsız (menüsüz) kurulum / güncelleme:**
 ```powershell
-# Katilimsiz tam kurulum (ornek port 3000)
-$env:WA_ACTION="install"; $env:WA_PORT="3000"; $env:WA_TOKEN="BURAYA_TOKEN_YAZIN"; irm https://mavvi.github.io/wa | iex
+# Katilimsiz tam kurulum (ozel dizin ve port ornegi)
+$env:WA_ACTION="install"; $env:WA_DIR="D:\Servisler\whatsapp"; $env:WA_PORT="3000"; $env:WA_TOKEN="BURAYA_TOKEN_YAZIN"; irm https://mavvi.github.io/wa | iex
 
-# Katilimsiz guncelleme (kurulu PC'de .env icindeki token otomatik okunur)
+# Katilimsiz guncelleme (kurulu PC'de dizin ve .env icindeki token otomatik bulunur)
 $env:WA_ACTION="update"; irm https://mavvi.github.io/wa | iex
 ```
 
@@ -85,6 +85,7 @@ servis.bat update
 `kur.bat` çalıştırıldığında `.env.example` dosyasından otomatik olarak `.env` oluşturulur (`.env` Git tarafından takip edilmez). Makineye özel port ve otomatik güncelleme token'ını bu dosyada tutabilirsiniz:
 
 ```env
+INSTALL_DIR=C:\whatsapp
 PORT=3000
 GITHUB_REPO=https://github.com/mavvi/WhatsApp.git
 GITHUB_TOKEN=BURAYA_TOKEN_YAZIN

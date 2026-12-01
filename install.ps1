@@ -10,8 +10,20 @@ $ErrorActionPreference = "Stop"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 # --- VARSAYILAN AYARLAR ---
+function Resolve-InitialInstallDir {
+    if ($env:WA_DIR) { return $env:WA_DIR.TrimEnd('\') }
+    $machineDir = [Environment]::GetEnvironmentVariable("WA_DIR", "Machine")
+    if ($machineDir) { return $machineDir.TrimEnd('\') }
+    $userDir = [Environment]::GetEnvironmentVariable("WA_DIR", "User")
+    if ($userDir) { return $userDir.TrimEnd('\') }
+    if (Test-Path (Join-Path (Get-Location).Path "server.js")) {
+        return (Get-Location).Path.TrimEnd('\')
+    }
+    return "C:\whatsapp"
+}
+
 $script:RepoUrl      = if ($env:WA_REPO)   { $env:WA_REPO }   else { "https://github.com/mavvi/WhatsApp.git" }
-$script:InstallDir   = if ($env:WA_DIR)    { $env:WA_DIR }    else { "C:\whatsapp" }
+$script:InstallDir   = Resolve-InitialInstallDir
 $script:DefaultPort  = if ($env:WA_PORT)   { $env:WA_PORT }   else { "3000" }
 $script:GitHubToken  = if ($env:WA_TOKEN)  { $env:WA_TOKEN }  else { "" }
 $script:AutoAction   = if ($env:WA_ACTION) { $env:WA_ACTION.ToLower() } else { "" }
@@ -99,10 +111,24 @@ function Read-EnvMap($dir) {
     return $map
 }
 
+function Save-GlobalInstallDir($dir) {
+    $cleanDir = $dir.TrimEnd('\')
+    $env:WA_DIR = $cleanDir
+    try {
+        if (Test-IsAdmin) {
+            [Environment]::SetEnvironmentVariable("WA_DIR", $cleanDir, "Machine")
+        } else {
+            [Environment]::SetEnvironmentVariable("WA_DIR", $cleanDir, "User")
+        }
+    } catch {}
+}
+
 function Write-EnvFile($dir, $port, $repo, $token) {
-    $envFile = Join-Path $dir ".env"
+    $cleanDir = $dir.TrimEnd('\')
+    $envFile = Join-Path $cleanDir ".env"
     $content = @(
         "# Makineye ozel ayarlar (bu dosya Git'e gonderilmez)"
+        "INSTALL_DIR=$cleanDir"
         "PORT=$port"
         ""
         "# Otomatik Git guncellemesi (guncelle.bat) icin sadece okuma yetkili GitHub token"
@@ -110,7 +136,8 @@ function Write-EnvFile($dir, $port, $repo, $token) {
         "GITHUB_TOKEN=$token"
     )
     Set-Content -Path $envFile -Value $content -Encoding ASCII
-    Write-Ok ".env dosyasi kaydedildi: $envFile (PORT=$port)"
+    Save-GlobalInstallDir $cleanDir
+    Write-Ok ".env dosyasi kaydedildi: $envFile (INSTALL_DIR=$cleanDir, PORT=$port)"
 }
 
 function Get-EffectiveToken {
@@ -505,11 +532,44 @@ function Invoke-UpdateOnly {
 }
 
 function Invoke-EditSettings {
-    Write-Title "AYARLAR (.env & FIREWALL)"
+    Write-Title "AYARLAR (DIZIN, PORT & TOKEN)"
+    $oldDir = $script:InstallDir.TrimEnd('\')
+    $hasOld = Test-Path (Join-Path $oldDir "server.js")
+
+    $newDir = Read-Host "Kurulum Dizini [$oldDir]"
+    if (-not $newDir) { $newDir = $oldDir } else { $newDir = $newDir.Trim().TrimEnd('\') }
+
+    if ($newDir -ne $oldDir) {
+        if ($hasOld -and -not (Test-Path (Join-Path $newDir "server.js"))) {
+            $moveAsk = Read-Host "Mevcut kurulum '$oldDir' -> '$newDir' konumuna tasinsin mi? (E/H) [E]"
+            if (-not $moveAsk -or $moveAsk.ToUpper() -eq "E") {
+                if (-not (Require-Admin)) { return }
+                Write-Info "Mevcut PM2 servisi durduruluyor..."
+                $oldPm2 = Join-Path $oldDir "node_modules\.bin\pm2.cmd"
+                if (Test-Path $oldPm2) {
+                    $env:PM2_HOME = Join-Path $oldDir ".pm2"
+                    & cmd.exe /c "`"$oldPm2`" kill >nul 2>&1"
+                    Start-Sleep -Seconds 2
+                }
+                Write-Info "Dosyalar yeni dizine kopyalaniyor (oturum ve ayarlar korunur)..."
+                if (-not (Test-Path $newDir)) { New-Item -ItemType Directory -Path $newDir -Force | Out-Null }
+                & robocopy "$oldDir" "$newDir" /E /COPY:DAT /R:2 /W:2 /XD ".pm2" /NFL /NDL /NJH /NJS | Out-Null
+                if ($LASTEXITCODE -ge 8) {
+                    Write-Err "Dosya tasima sirasinda hata olustu (robocopy kodu: $LASTEXITCODE)."
+                    return
+                }
+                Write-Ok "Dosyalar '$newDir' konumuna aktarildi (eski klasor guvenlik icin silinmedi)."
+            }
+        }
+        $script:InstallDir = $newDir
+        Save-GlobalInstallDir $newDir
+    }
+
     if (-not (Test-Path $script:InstallDir)) {
-        Write-Err "Kurulum klasoru bulunamadi: $($script:InstallDir)"
+        Write-Warn "Secilen dizin henuz mevcut degil: $($script:InstallDir). Tam kurulum [1] ile kurabilirsiniz."
         return
     }
+
     $envMap = Read-EnvMap $script:InstallDir
     $curPort = if ($envMap["PORT"]) { $envMap["PORT"] } else { "3000" }
     $curTok  = if ($envMap["GITHUB_TOKEN"]) { $envMap["GITHUB_TOKEN"] } else { $script:GitHubToken }
@@ -523,8 +583,51 @@ function Invoke-EditSettings {
 
     Write-EnvFile -dir $script:InstallDir -port $newPort.Trim() -repo $script:RepoUrl -token $newTok
     Ensure-FirewallRule $newPort.Trim()
-    Start-OrRestart-Service | Out-Null
-    Show-HealthCheck -openBrowser $false
+    if ($newDir -ne $oldDir -and (Test-IsAdmin)) {
+        Register-ScheduledTasks | Out-Null
+    }
+    if (Test-Path (Join-Path $script:InstallDir "server.js")) {
+        Start-OrRestart-Service | Out-Null
+        Show-HealthCheck -openBrowser $false
+    }
+}
+
+function Invoke-Uninstall {
+    Write-Title "KALDIRMA (UNINSTALL)"
+    if (-not (Require-Admin)) { return }
+
+    if (-not $script:AutoAction) {
+        $confirm = Read-Host "WhatsApp API servisi, zamanlanmis gorevler ve Firewall kurali kaldirilacak. Onayliyor musunuz? (E/H)"
+        if ($confirm.ToUpper() -ne "E") { Write-Info "Islem iptal edildi."; return }
+    }
+
+    $pm2Cmd = Join-Path $script:InstallDir "node_modules\.bin\pm2.cmd"
+    if (Test-Path $pm2Cmd) {
+        Write-Info "PM2 surecleri durduruluyor..."
+        $env:PM2_HOME = Join-Path $script:InstallDir ".pm2"
+        & cmd.exe /c "`"$pm2Cmd`" kill >nul 2>&1"
+    }
+
+    Write-Info "Windows Zamanlanmis Gorevleri siliniyor..."
+    & schtasks /delete /tn "WhatsApp_API_AutoStart" /f 2>$null | Out-Null
+    & schtasks /delete /tn "WhatsApp_API_AutoUpdate" /f 2>$null | Out-Null
+
+    Write-Info "Firewall kurallari temizleniyor..."
+    Get-NetFirewallRule -DisplayName "WhatsApp API (Port *)" -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue
+
+    [Environment]::SetEnvironmentVariable("WA_DIR", $null, "Machine")
+    [Environment]::SetEnvironmentVariable("WA_DIR", $null, "User")
+    Write-Ok "Servis, gorevler, Firewall kurali ve WA_DIR kaydi temizlendi."
+
+    if ((Test-Path $script:InstallDir) -and -not $script:AutoAction) {
+        $delDir = Read-Host "Kurulum klasoru ($($script:InstallDir)) diskten tamamen silinsin mi? (E/H) [H]"
+        if ($delDir.ToUpper() -eq "E") {
+            Remove-Item $script:InstallDir -Recurse -Force -ErrorAction SilentlyContinue
+            Write-Ok "Klasor silindi: $($script:InstallDir)"
+        } else {
+            Write-Info "Klasor korundu: $($script:InstallDir)"
+        }
+    }
 }
 
 function Invoke-Repair {
@@ -567,9 +670,10 @@ if ($script:AutoAction) {
         "update"   { Invoke-UpdateOnly }
         "prereqs"  { Install-NodeJS | Out-Null; Install-GitForWindows | Out-Null }
         "schedule" { Register-ScheduledTasks | Out-Null }
-        "repair"   { Invoke-Repair }
-        "status"   { Show-HealthCheck -openBrowser $false }
-        default    { Write-Err "Gecersiz WA_ACTION: $($script:AutoAction) (install|update|prereqs|schedule|repair|status)" }
+        "repair"    { Invoke-Repair }
+        "status"    { Show-HealthCheck -openBrowser $false }
+        "uninstall" { Invoke-Uninstall }
+        default     { Write-Err "Gecersiz WA_ACTION: $($script:AutoAction) (install|update|prereqs|schedule|repair|status|uninstall)" }
     }
     return
 }
@@ -592,10 +696,11 @@ while ($true) {
     Write-Host "  [1] Tam Kurulum (Yeni PC: Node.js + Git + Repo + .env + Firewall + Servis)" -ForegroundColor Green
     Write-Host "  [2] Guncelleme ve Bakim (Git Pull + Baileys + Log Temizligi + Restart)" -ForegroundColor Cyan
     Write-Host "  [3] Sadece Sistem Gereksinimleri Kur (Node.js LTS + Git)" -ForegroundColor White
-    Write-Host "  [4] Ayarlar (.env Port / GitHub Token Degistir + Firewall)" -ForegroundColor White
+    Write-Host "  [4] Ayarlar (Kurulum Dizini Tasi/Degistir, Port, Token, Firewall)" -ForegroundColor White
     Write-Host "  [5] Windows Otomatik Baslangic & Haftalik Guncelleme Gorevlerini Kur" -ForegroundColor White
     Write-Host "  [6] Durum, Saglik Kontrolu ve Yonetim Panelini Ac" -ForegroundColor White
     Write-Host "  [7] Onarim (Temiz npm install + PM2 Yeniden Kur, Oturumu Koru)" -ForegroundColor Yellow
+    Write-Host "  [8] Kaldir (Uninstall: Servis, Gorevler ve Firewall Temizle)" -ForegroundColor Red
     Write-Host "  [0] Cikis" -ForegroundColor DarkGray
     Write-Host ""
 
@@ -608,6 +713,7 @@ while ($true) {
         "5" { Register-ScheduledTasks | Out-Null }
         "6" { Show-HealthCheck -openBrowser $true }
         "7" { Invoke-Repair }
+        "8" { Invoke-Uninstall }
         "0" { Write-Info "Cikiliyor..."; return }
         default { Write-Warn "Gecersiz secim!" }
     }
