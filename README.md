@@ -16,10 +16,14 @@ Metin ve medya gönderimi, web yönetim paneli, canlı WhatsApp Web sürüm taki
 ## Yeni Bilgisayara Kurulum
 
 ### Yöntem 1 (Önerilen): Tek Komutluk PowerShell Kurulum / Yönetim Merkezi (`irm | iex`)
-Node.js ve Git **kurulu olmasa bile** yeni bir Windows bilgisayarda **Yönetici PowerShell** açıp aşağıdaki tek satırı çalıştırmanız yeterlidir:
+Node.js ve Git **kurulu olmasa bile** yeni bir Windows bilgisayarda **Yönetici PowerShell** açıp aşağıdaki kısa komutu çalıştırmanız yeterlidir:
 
 ```powershell
-$env:WA_TOKEN="BURAYA_TOKEN_YAZIN"; irm -Headers @{Authorization="Bearer $env:WA_TOKEN"} https://raw.githubusercontent.com/mavvi/WhatsApp/main/install.ps1 | iex
+# Yeni PC (token vererek):
+$env:WA_TOKEN="BURAYA_TOKEN_YAZIN"; irm https://mavvi.github.io/wa | iex
+
+# Zaten kurulu PC (token'i C:\whatsapp\.env icinden otomatik okur) veya etkileşimli token girisi:
+irm https://mavvi.github.io/wa | iex
 ```
 
 Açılan menüden `[1] Tam Kurulum` seçildiğinde otomatik olarak:
@@ -33,10 +37,10 @@ Açılan menüden `[1] Tam Kurulum` seçildiğinde otomatik olarak:
 **Tamamen katılımsız (menüsüz) kurulum / güncelleme:**
 ```powershell
 # Katilimsiz tam kurulum (ornek port 3000)
-$env:WA_ACTION="install"; $env:WA_PORT="3000"; $env:WA_TOKEN="BURAYA_TOKEN_YAZIN"; irm -Headers @{Authorization="Bearer $env:WA_TOKEN"} https://raw.githubusercontent.com/mavvi/WhatsApp/main/install.ps1 | iex
+$env:WA_ACTION="install"; $env:WA_PORT="3000"; $env:WA_TOKEN="BURAYA_TOKEN_YAZIN"; irm https://mavvi.github.io/wa | iex
 
-# Katilimsiz guncelleme
-$env:WA_ACTION="update"; $env:WA_TOKEN="BURAYA_TOKEN_YAZIN"; irm -Headers @{Authorization="Bearer $env:WA_TOKEN"} https://raw.githubusercontent.com/mavvi/WhatsApp/main/install.ps1 | iex
+# Katilimsiz guncelleme (kurulu PC'de .env icindeki token otomatik okunur)
+$env:WA_ACTION="update"; irm https://mavvi.github.io/wa | iex
 ```
 
 ### Yöntem 2: Manuel Kurulum
