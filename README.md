@@ -1,199 +1,84 @@
-# 🚀 WhatsApp Bot Server
+# WhatsApp API Sunucusu (Baileys + PM2)
 
-Güvenli ve stabil WhatsApp Bot Server - Mesaj ve medya gönderimi için RESTful API
+Metin ve medya gönderimi, web yönetim paneli, canlı WhatsApp Web sürüm takibi ve otomatik güncelleme destekli WhatsApp API sunucusu.
 
-## ✨ Özellikler
+## Özellikler
 
-- 📱 QR kod ile WhatsApp Web bağlantısı
-- 💬 Metin mesajı gönderimi
-- 📎 Dosya/medya gönderimi (resim, video, doküman)
-- 🔗 URL üzerinden medya gönderimi
-- 🛡️ Rate limiting koruması
-- ✅ Telefon numarası validasyonu
-- 🔄 Otomatik yeniden bağlanma
-- 📊 Sağlık durumu kontrolü
-- 🎨 Modern ve responsive web arayüzü
-
-## 🔧 Kurulum
-
-### Gereksinimler
-- Node.js 16.0.0 veya üzeri
-- npm veya yarn
-
-### Adımlar
-
-1. **Bağımlılıkları yükleyin:**
-   ```bash
-   npm install
-   ```
-
-2. **Sunucuyu başlatın:**
-   ```bash
-   npm start
-   ```
-
-3. **Tarayıcıda açın:**
-   ```
-   http://localhost:3000
-   ```
-
-4. **QR kodu okutun:**
-   - WhatsApp uygulamanızı açın
-   - Ayarlar > Bağlı Cihazlar > Cihaz Bağla
-   - QR kodu okutun
-
-## 📡 API Endpoints
-
-### 1. Durum Kontrolü
-```http
-GET /status
-```
-**Yanıt:**
-```json
-{
-  "isConnected": true
-}
-```
-
-### 2. Mesaj Gönderme
-```http
-POST /send-message
-Content-Type: application/json
-
-{
-  "phone": "5551234567",
-  "message": "Merhaba! Bu bir test mesajıdır."
-}
-```
-
-### 3. Dosya Gönderme
-```http
-POST /send-media
-Content-Type: multipart/form-data
-
-phone: 5551234567
-caption: Dosya açıklaması (opsiyonel)
-file: [dosya]
-```
-
-### 4. URL ile Medya Gönderme
-```http
-POST /send-media-url
-Content-Type: application/json
-
-{
-  "phone": "5551234567",
-  "url": "https://example.com/image.jpg",
-  "caption": "Resim açıklaması"
-}
-```
-
-### 5. Sağlık Kontrolü
-```http
-GET /health
-```
-**Yanıt:**
-```json
-{
-  "status": "ok",
-  "whatsapp": "connected",
-  "timestamp": "2024-01-20T10:30:00.000Z"
-}
-```
-
-## 🔒 Güvenlik Özellikleri
-
-- **Rate Limiting:** Dakikada maksimum 10 istek
-- **Input Validation:** Tüm girdiler doğrulanır
-- **File Size Limit:** Maksimum 16MB dosya boyutu
-- **Phone Validation:** Türkiye telefon numarası formatı kontrolü
-- **WhatsApp Registration Check:** Numaranın WhatsApp'ta kayıtlı olup olmadığı kontrol edilir
-
-## 📱 Desteklenen Dosya Formatları
-
-- **Resimler:** JPEG, PNG, GIF
-- **Dokümanlar:** PDF, DOC, DOCX
-- **Diğer:** Çoğu dosya formatı desteklenir
-
-## 🚨 Hata Kodları
-
-| Kod | Açıklama |
-|-----|----------|
-| 400 | Geçersiz istek (eksik/hatalı parametreler) |
-| 429 | Çok fazla istek (rate limit) |
-| 500 | Sunucu hatası |
-
-## 🔧 Yapılandırma
-
-### Environment Variables
-```bash
-NODE_ENV=production  # production veya development
-PORT=3000           # Sunucu portu (varsayılan: 3000)
-```
-
-### Geliştirme Modu
-```bash
-npm run dev
-```
-
-### Üretim Modu
-```bash
-npm run prod
-```
-
-## 📝 Telefon Numarası Formatı
-
-- **Kabul edilen formatlar:**
-  - `5551234567`
-  - `05551234567`
-  - `+905551234567`
-  - `90 555 123 45 67`
-  - `(555) 123-45-67`
-
-- **Otomatik dönüştürülür:** `905551234567`
-
-## 🛠️ Sorun Giderme
-
-### WhatsApp Bağlantı Sorunları
-1. QR kodu yeniden okutun
-2. WhatsApp Web oturumlarını temizleyin
-3. Sunucuyu yeniden başlatın
-
-### Dosya Yükleme Sorunları
-1. Dosya boyutunu kontrol edin (max 16MB)
-2. Desteklenen format olduğundan emin olun
-3. İnternet bağlantınızı kontrol edin
-
-## 📊 Performans İpuçları
-
-- Rate limiting sayesinde sunucu korunur
-- Dosyalar gönderildikten sonra otomatik silinir
-- Puppeteer headless modda çalışır (daha az kaynak)
-- Bağlantı durumu sürekli izlenir
-
-## 🤝 Katkıda Bulunma
-
-1. Fork yapın
-2. Feature branch oluşturun (`git checkout -b feature/amazing-feature`)
-3. Commit yapın (`git commit -m 'Add amazing feature'`)
-4. Push yapın (`git push origin feature/amazing-feature`)
-5. Pull Request açın
-
-## 📄 Lisans
-
-Bu proje MIT lisansı altında lisanslanmıştır.
-
-## ⚠️ Önemli Notlar
-
-- Bu bot WhatsApp'ın resmi API'si değildir
-- WhatsApp'ın kullanım şartlarına uygun kullanın
-- Spam göndermek için kullanmayın
-- Ticari kullanım için WhatsApp Business API'yi tercih edin
-
-## 📞 Destek
-
-Sorularınız için issue açabilir veya documentation'ı inceleyebilirsiniz.
+- Doğrudan `web.whatsapp.com/sw.js` üzerinden canlı WhatsApp Web sürümü algılama ve önbellekleme (`wa_version_cache.json`)
+- Web yönetim paneli ve canlı SSE log akışı (`http://localhost:3000`)
+- Anti-Ban kuyruğu (Bottleneck + rastgele bekleme)
+- Metin ve medya (görsel, video, belge) gönderimi + sahipsiz yükleme dosyalarının otomatik temizliği
+- İzole PM2 servis yönetimi (`.pm2/`) ve Windows otomatik başlangıç desteği
+- GitHub üzerinden tek komutla veya haftalık zamanlanmış otomatik güncelleme
 
 ---
 
-**Made with ❤️ for WhatsApp automation**
+## Yeni Bilgisayara Kurulum
+
+### 1. Ön Gereksinimler
+- **Node.js (LTS - v20+ önerilir):** https://nodejs.org adresinden sisteme kurun (veya taşınabilir `nodejs\` klasörünü proje dizinine koyun).
+- **Git for Windows:** https://git-scm.com/download/win
+
+### 2. Depoyu İndirme (Private Repo)
+Depo **Private** olduğu için klonlama sırasında GitHub kimlik doğrulaması gerekir. İlk klonlamada `--depth 1` kullanmanız eski büyük geçmiş dosyalarını indirmeden hızlı kurulum sağlar:
+
+```powershell
+git clone --depth 1 https://github.com/mavvi/WhatsApp.git C:\whatsapp
+cd C:\whatsapp
+```
+
+> **Çoklu bilgisayar / otomatik güncelleme tavsiyesi:** Diğer bilgisayarlarda GitHub üzerinden **sadece bu repoya özel, `Contents: Read-only` yetkili bir Fine-grained Personal Access Token (PAT)** ile klonlamanız önerilir. Böylece Windows Görev Zamanlayıcı (`SYSTEM`) altında arka planda şifre sormadan `git pull` çalışır ve istemci makineler depoya yazma yetkisine sahip olmaz:
+> ```powershell
+> git clone --depth 1 https://x-access-token:TOKENINIZ@github.com/mavvi/WhatsApp.git C:\whatsapp
+> ```
+
+### 3. Bağımlılıkların Kurulumu ve Servisin Başlatılması
+1. `kur.bat` dosyasını çalıştırın (PM2 dahil tüm Node paketlerini kurar).
+2. `servis_kur.bat` dosyasına sağ tıklayıp **Yönetici olarak çalıştır** deyin (PM2 servisini başlatır ve Windows açılışında otomatik başlatma görevi ekler).
+3. Tarayıcıdan `http://localhost:3000` adresini açıp QR kodu okutun.
+
+---
+
+## Güncelleme ve Bakım
+
+- **Manuel güncelleme:** `guncelle.bat` veya `servis.bat update`
+  - GitHub `main` dalındaki yeni kodları çeker (`git pull --ff-only`).
+  - `package.json` değiştiyse `npm install` çalıştırır.
+  - Uyumlu yeni `@whiskeysockets/baileys` (`7.x`) sürümü varsa `package.json` dosyasını kirletmeden (`--no-save`) günceller.
+  - 5 MB'ı aşan PM2 loglarını temizler, `server.js` sözdizimini doğrulayıp servisi yeniden başlatır.
+- **Yerel değişiklik çakışması varsa:** `guncelle.bat --force` (yerel kod değişikliklerini `origin/main` ile eşitler; `baileys_auth_info/`, `.pm2/`, `.env` ve `nodejs/` korunur).
+- **Haftalık otomatik güncelleme:** Yönetici yetkisiyle `guncelle.bat --schedule` çalıştırın (Her Pazar `04:00`'te `WhatsApp_API_AutoUpdate` görevi otomatik çalışır).
+
+### Servis Komutları (`servis.bat`)
+```bat
+servis.bat start
+servis.bat stop
+servis.bat restart
+servis.bat status
+servis.bat log
+servis.bat update
+```
+
+---
+
+## İsteğe Bağlı Yapılandırma (`.env`)
+
+Proje dizininde `.env` dosyası oluşturarak makineye özel port tanımlayabilirsiniz (`.env` Git tarafından takip edilmez):
+
+```env
+PORT=3000
+```
+
+---
+
+## API Uç Noktaları
+
+| Metod | Yol | Açıklama |
+| --- | --- | --- |
+| `GET` | `/status` | Bağlantı durumu, gönderim sayaçları, kuyruk ve aktif WA Web sürümü |
+| `GET` | `/health` | Sağlık kontrolü (`status`, `connected`, `waVersion`, `uptimeSeconds`) |
+| `GET` | `/qr` | Aktif QR kod verisi (`dataUrl`) veya bağlı durumu |
+| `POST` | `/reset-session` | Oturumu sıfırlar ve yeni QR kod üretir |
+| `GET` | `/events` | Canlı log akışı (SSE) |
+| `POST` | `/send-message` | JSON `{ "phone": "5551234567", "message": "Merhaba" }` |
+| `POST` | `/send-media` | `multipart/form-data`: `phone`, `caption` (opsiyonel), `file` |

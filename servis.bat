@@ -1,17 +1,24 @@
 @echo off
-set "PATH=%~dp0nodejs;%PATH%"
-:: PM2'nin izole klasörünü tanıması için ev dizinini sabitliyoruz
+cd /d "%~dp0"
+if exist "%~dp0nodejs\node.exe" set "PATH=%~dp0nodejs;%PATH%"
+:: PM2'nin izole klasorunu tanimasi icin ev dizinini sabitliyoruz
 set "PM2_HOME=%~dp0.pm2"
 set "PM2_CMD=%~dp0node_modules\.bin\pm2.cmd"
 
-if "%1"=="start"   goto START
-if "%1"=="stop"    goto STOP
-if "%1"=="status"  goto STATUS
-if "%1"=="restart" goto RESTART
-if "%1"=="log"     goto LOG
-if "%1"=="update"  goto UPDATE
+if not exist "%PM2_CMD%" (
+    echo [HATA] PM2 bulunamadi! Lutfen once kur.bat dosyasini calistirin.
+    pause
+    exit /b 1
+)
 
-:: Parametre verilmediyse menü göster
+if /i "%1"=="start"   goto START
+if /i "%1"=="stop"    goto STOP
+if /i "%1"=="status"  goto STATUS
+if /i "%1"=="restart" goto RESTART
+if /i "%1"=="log"     goto LOG
+if /i "%1"=="update"  goto UPDATE
+
+:: Parametre verilmediyse menu goster
 :MENU
 cls
 echo  ==========================================
@@ -22,7 +29,7 @@ echo   [2] Sunucuyu Durdur (Stop)
 echo   [3] Yeniden Baslat (Restart)
 echo   [4] Anlik Durum Kontrolu (Status)
 echo   [5] Canli Log Akisi (Logs)
-echo   [6] Guncelleme ve Bakim (Update)
+echo   [6] Git + Paket Guncelle ve Yenile (Update)
 echo   [0] Cikis
 echo  ==========================================
 set /p "secim= Seciminiz: "
@@ -38,7 +45,6 @@ goto END
 
 :START
 echo [*] WhatsApp sunucusu PM2 uzerinde baslatiliyor...
-:: Eğer uygulama listede varsa tetikler, yoksa sıfırdan ekler
 call "%PM2_CMD%" start "%~dp0server.js" --name "whatsapp-api"
 echo.
 echo [+] Islemler hafizaya kaydediliyor...
@@ -68,12 +74,13 @@ call "%PM2_CMD%" logs "whatsapp-api"
 goto END
 
 :UPDATE
-echo [*] Guncelleme ve bakim calistiriliyor...
+echo [*] Git ve paket guncellemesi calistiriliyor...
 echo.
 call "%~dp0guncelle.bat" --auto
 goto END
 
 :END
+if not "%1"=="" exit /b 0
 echo.
 echo Islem tamamlandi.
 pause
