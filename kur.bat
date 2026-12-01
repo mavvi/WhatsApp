@@ -47,6 +47,14 @@ if errorlevel 1 (
 )
 
 echo.
+if not exist "%~dp0.env" (
+    if exist "%~dp0.env.example" (
+        copy "%~dp0.env.example" "%~dp0.env" >nul
+        echo [+] Varsayilan .env dosyasi olusturuldu ^(PORT ve GITHUB_TOKEN buradan ayarlanabilir^).
+    )
+)
+
+echo.
 echo [+] Kurulum tamamlandi!
 echo [*] Otomatik baslangic servisi icin servis_kur.bat dosyasini Yonetici olarak calistirin.
 echo.

@@ -36,6 +36,14 @@ echo.
 
 set "NEEDS_RESTART=0"
 set "NEEDS_NPM_INSTALL=0"
+set "GITHUB_TOKEN="
+
+:: .env dosyasindan varsa GITHUB_TOKEN degerini oku
+if exist "%~dp0.env" (
+    for /f "usebackq eol=# tokens=1,* delims==" %%K in ("%~dp0.env") do (
+        if /i "%%~K"=="GITHUB_TOKEN" set "GITHUB_TOKEN=%%~L"
+    )
+)
 
 :: 1. Git deposu varsa GitHub'dan yeni kodlari cek
 if exist "%~dp0.git" (
@@ -60,7 +68,11 @@ if exist "%~dp0.git" (
             )
         )
 
-        git fetch origin main >nul 2>&1
+        if not "!GITHUB_TOKEN!"=="" (
+            git -c "credential.helper=" -c "url.https://x-access-token:!GITHUB_TOKEN!@github.com/.insteadOf=https://github.com/" fetch origin main >nul 2>&1
+        ) else (
+            git fetch origin main >nul 2>&1
+        )
         if !errorlevel! neq 0 (
             echo [!] GitHub'a baglanilamadi ^(kimlik dogrulama veya ag hatasi^).
         ) else (
@@ -73,7 +85,11 @@ if exist "%~dp0.git" (
                     git reset --hard origin/main
                 ) else (
                     echo [*] Yeni surum bulundu, cekiliyor ^(git pull --ff-only origin main^)...
-                    git pull --ff-only origin main
+                    if not "!GITHUB_TOKEN!"=="" (
+                        git -c "credential.helper=" -c "url.https://x-access-token:!GITHUB_TOKEN!@github.com/.insteadOf=https://github.com/" pull --ff-only origin main
+                    ) else (
+                        git pull --ff-only origin main
+                    )
                 )
 
                 if !errorlevel! equ 0 (

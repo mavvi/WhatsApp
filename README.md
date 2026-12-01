@@ -63,11 +63,15 @@ servis.bat update
 
 ## İsteğe Bağlı Yapılandırma (`.env`)
 
-Proje dizininde `.env` dosyası oluşturarak makineye özel port tanımlayabilirsiniz (`.env` Git tarafından takip edilmez):
+`kur.bat` çalıştırıldığında `.env.example` dosyasından otomatik olarak `.env` oluşturulur (`.env` Git tarafından takip edilmez). Makineye özel port ve otomatik güncelleme token'ını bu dosyada tutabilirsiniz:
 
 ```env
 PORT=3000
+GITHUB_REPO=https://github.com/mavvi/WhatsApp.git
+GITHUB_TOKEN=BURAYA_TOKEN_YAZIN
 ```
+
+`GITHUB_TOKEN` tanımlı olduğunda `guncelle.bat` hem manuel çalışmada hem de Windows Görev Zamanlayıcı (`SYSTEM`) altında şifre sormadan GitHub'dan güncel kodları çeker.
 
 ---
 
