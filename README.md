@@ -5,11 +5,12 @@ Metin ve medya gönderimi, web yönetim paneli, canlı WhatsApp Web sürüm taki
 ## Özellikler
 
 - Doğrudan `web.whatsapp.com/sw.js` üzerinden canlı WhatsApp Web sürümü algılama ve önbellekleme (`wa_version_cache.json`)
-- Web yönetim paneli ve canlı SSE log akışı (`http://localhost:3000`)
-- Anti-Ban kuyruğu (Bottleneck + rastgele bekleme)
-- Metin ve medya (görsel, video, belge) gönderimi + sahipsiz yükleme dosyalarının otomatik temizliği
-- İzole PM2 servis yönetimi (`.pm2/`) ve Windows otomatik başlangıç desteği
-- GitHub üzerinden tek komutla veya haftalık zamanlanmış otomatik güncelleme
+- Modern web yönetim paneli: bağlı hesap bilgisi, WA sürüm & çalışma süresi, canlı sürüm kontrolü, son gönderimler tablosu, log temizleme/indirme ve SSE akışı
+- İsteğe bağlı oturum düşme / uzun kopma bildirimi (`.env` üzerinden Webhook veya Telegram Bot — boş bırakılırsa tamamen kapalı)
+- Anti-Ban kuyruğu (Bottleneck + rastgele bekleme) ve sahipsiz yükleme dosyalarının otomatik temizliği
+- İzole PM2 servis yönetimi (`.pm2/`), Windows otomatik başlangıç ve haftalık otomatik güncelleme
+- Tek komutluk PowerShell kurulum, dizin taşıma, oturum yedekleme/geri yükleme (`.zip`) ve kaldırma merkezi (`irm https://mavvi.github.io/wa | iex`)
+- GitHub Actions CI ile otomatik sözdizimi ve gizli bilgi taraması
 
 ---
 
@@ -89,9 +90,15 @@ INSTALL_DIR=C:\whatsapp
 PORT=3000
 GITHUB_REPO=https://github.com/mavvi/WhatsApp.git
 GITHUB_TOKEN=BURAYA_TOKEN_YAZIN
+
+# Istege bagli oturum dusme/kopma bildirimleri (bos birakilirsa kapali):
+ALERT_WEBHOOK_URL=
+TELEGRAM_BOT_TOKEN=
+TELEGRAM_CHAT_ID=
+ALERT_COOLDOWN_MINUTES=15
 ```
 
-`GITHUB_TOKEN` tanımlı olduğunda `guncelle.bat` hem manuel çalışmada hem de Windows Görev Zamanlayıcı (`SYSTEM`) altında şifre sormadan GitHub'dan güncel kodları çeker.
+`GITHUB_TOKEN` tanımlı olduğunda `guncelle.bat` hem manuel çalışmada hem de Windows Görev Zamanlayıcı (`SYSTEM`) altında şifre sormadan GitHub'dan güncel kodları çeker. Bildirim alanları tamamen isteğe bağlıdır; boş bırakıldığında bildirim mekanizması devre dışıdır.
 
 ---
 
@@ -99,10 +106,13 @@ GITHUB_TOKEN=BURAYA_TOKEN_YAZIN
 
 | Metod | Yol | Açıklama |
 | --- | --- | --- |
-| `GET` | `/status` | Bağlantı durumu, gönderim sayaçları, kuyruk ve aktif WA Web sürümü |
+| `GET` | `/status` | Bağlantı durumu, bağlı hesap bilgisi, sayaçlar, kuyruk, WA/Baileys sürümü ve uptime |
 | `GET` | `/health` | Sağlık kontrolü (`status`, `connected`, `waVersion`, `uptimeSeconds`) |
+| `GET` | `/history` | Son 20 mesaj/medya gönderiminin durum geçmişi |
+| `GET` | `/check-update` | Canlı WA Web ve npm Baileys sürüm karşılaştırması |
+| `POST` | `/test-alert` | `.env` içinde bildirim tanımlıysa test bildirimi gönderir |
 | `GET` | `/qr` | Aktif QR kod verisi (`dataUrl`) veya bağlı durumu |
 | `POST` | `/reset-session` | Oturumu sıfırlar ve yeni QR kod üretir |
-| `GET` | `/events` | Canlı log akışı (SSE) |
+| `GET` | `/events` | Canlı log, durum ve geçmiş akışı (SSE) |
 | `POST` | `/send-message` | JSON `{ "phone": "5551234567", "message": "Merhaba" }` |
 | `POST` | `/send-media` | `multipart/form-data`: `phone`, `caption` (opsiyonel), `file` |

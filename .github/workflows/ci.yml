@@ -1,0 +1,55 @@
+name: Kod ve Betik Dogrulama (CI)
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  validate:
+    name: Node.js, PowerShell ve Guvenlik Kontrolu
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Depoyu indir
+        uses: actions/checkout@v4
+
+      - name: Node.js kur
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: JavaScript sozdizimi ve package.json kontrolu
+        run: |
+          node --check server.js
+          node --check public/app.js
+          node -e "JSON.parse(require('fs').readFileSync('package.json','utf8')); console.log('package.json: OK');"
+
+      - name: PowerShell AST ve saf ASCII (BOM-suz) kontrolu
+        shell: pwsh
+        run: |
+          $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile('install.ps1', [ref]$null, [ref]$errors)
+          if ($errors.Count -gt 0) {
+            $errors | Format-List
+            exit 1
+          }
+          $bad = ([IO.File]::ReadAllBytes('install.ps1') | Where-Object { $_ -gt 127 }).Count
+          if ($bad -gt 0) {
+            Write-Error "install.ps1 icinde $bad adet ASCII disi bayt bulundu (PowerShell 5.1 irm|iex uyumlulugu icin 0 olmali)."
+            exit 1
+          }
+          Write-Host "install.ps1 AST & ASCII: OK"
+
+      - name: Yanlislikla token/gizli dosya kontrolu
+        run: |
+          if [ -f ".env" ]; then
+            echo "HATA: .env dosyasi repoya eklenmis!"
+            exit 1
+          fi
+          if grep -rnE "github_pat_[A-Za-z0-9_]{20,}" --exclude-dir=.git . ; then
+            echo "HATA: Repoda acik GitHub token tespit edildi!"
+            exit 1
+          fi
+          echo "Guvenlik taramasi: TEMIZ"

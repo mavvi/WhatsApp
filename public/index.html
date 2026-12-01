@@ -6,68 +6,151 @@
     <title>WhatsApp Yönetim Paneli</title>
     <link rel="stylesheet" href="/styles.css">
 </head>
-<body>
+<body class="theme-dark">
     <header class="header">
-        <div class="brand">WhatsApp Yönetim Paneli</div>
-        <div class="status-pill" id="statusPill">Durum: Bekleniyor</div>
-        <select id="themeSelect" class="theme-select">
-            <option value="theme-dark">Koyu</option>
-            <option value="theme-green">Yeşil</option>
-            <option value="theme-blue">Mavi</option>
-        </select>
+        <div class="header-left">
+            <div class="brand">
+                <span class="brand-dot" id="brandDot"></span>
+                WhatsApp Yönetim Paneli
+            </div>
+            <span class="meta-chip" id="hostChip">-</span>
+        </div>
+        <div class="header-center">
+            <div class="status-pill" id="statusPill">Durum: Bekleniyor</div>
+            <span class="meta-chip" id="waVersionChip">WA: -</span>
+            <span class="meta-chip" id="uptimeChip">Çalışma: -</span>
+            <span class="meta-chip chip-alert" id="alertChip" style="display:none;">Bildirim: Aktif</span>
+        </div>
+        <div class="header-right">
+            <select id="themeSelect" class="theme-select" aria-label="Tema seçimi">
+                <option value="theme-dark">Koyu</option>
+                <option value="theme-green">Yeşil</option>
+                <option value="theme-blue">Mavi</option>
+            </select>
+        </div>
     </header>
-    <main class="grid">
-        <section class="card">
-            <h2>Bağlantı Durumu</h2>
-            <div class="status-row">
-                <div>Bağlı: <span id="connected">-</span></div>
-                <div>Durum: <span id="state">-</span></div>
-            </div>
-            <div class="counter-row">
-                <div class="counter">
-                    <div class="counter-label">Gönderilen</div>
-                    <div class="counter-value" id="sentCount">0</div>
+
+    <main class="container">
+        <section class="grid-top">
+            <article class="card">
+                <div class="card-head">
+                    <h2>Bağlantı Durumu</h2>
+                    <span class="badge" id="baileysChip">Baileys: -</span>
                 </div>
-                <div class="counter">
-                    <div class="counter-label">Hata</div>
-                    <div class="counter-value" id="failedCount">0</div>
+                <div class="status-row">
+                    <div>Bağlı: <strong id="connected">-</strong></div>
+                    <div>Durum: <strong id="state">-</strong></div>
                 </div>
-                <div class="counter">
-                    <div class="counter-label">Bekleyen</div>
-                    <div class="counter-value" id="pendingCount">0</div>
+                <div class="counter-row">
+                    <div class="counter">
+                        <div class="counter-label">Gönderilen</div>
+                        <div class="counter-value ok" id="sentCount">0</div>
+                    </div>
+                    <div class="counter">
+                        <div class="counter-label">Hata</div>
+                        <div class="counter-value err" id="failedCount">0</div>
+                    </div>
+                    <div class="counter">
+                        <div class="counter-label">Bekleyen</div>
+                        <div class="counter-value warn" id="pendingCount">0</div>
+                    </div>
                 </div>
-            </div>
-            <button id="resetBtn" class="primary">Oturumu Sıfırla</button>
+                <div class="btn-row">
+                    <button id="resetBtn" class="btn danger">Oturumu Sıfırla</button>
+                    <button id="checkUpdateBtn" class="btn outline">Sürüm Kontrol</button>
+                    <button id="testAlertBtn" class="btn outline" style="display:none;">Bildirim Testi</button>
+                </div>
+                <div id="updateInfo" class="update-box" style="display:none;"></div>
+            </article>
+
+            <article class="card">
+                <div class="card-head">
+                    <h2 id="qrCardTitle">QR Kod / Hesap</h2>
+                </div>
+                <div class="qr-wrap" id="qrWrap">
+                    <img id="qrImage" alt="WhatsApp QR Kodu" />
+                    <div class="connected-card" id="connectedCard" style="display:none;">
+                        <div class="check-circle">&#10003;</div>
+                        <div class="connected-title">WhatsApp Bağlı</div>
+                        <div class="connected-phone" id="connectedPhone">-</div>
+                        <div class="connected-name" id="connectedName"></div>
+                        <div class="connected-sub" id="connectedMeta">Aktif oturum hazır</div>
+                    </div>
+                    <div class="qr-placeholder" id="qrPlaceholder">
+                        <div class="spinner"></div>
+                        <div>QR Bekleniyor...</div>
+                    </div>
+                </div>
+                <div class="hint" id="qrHint">WhatsApp &gt; Bağlı Cihazlar &gt; Cihaz Bağla ile QR kodu okutun</div>
+            </article>
+
+            <article class="card">
+                <div class="card-head">
+                    <h2>Gönderim</h2>
+                    <div class="tabs">
+                        <button type="button" class="tab active" data-tab="textTab">Metin</button>
+                        <button type="button" class="tab" data-tab="mediaTab">Medya / Dosya</button>
+                    </div>
+                </div>
+
+                <form id="textForm" class="form tab-panel active" data-panel="textTab">
+                    <label class="field-label" for="textPhone">Telefon Numarası</label>
+                    <input type="text" id="textPhone" placeholder="905XXXXXXXXX veya 05XXXXXXXXX" required />
+                    <label class="field-label" for="textMessage">Mesaj</label>
+                    <textarea id="textMessage" rows="4" placeholder="Gönderilecek mesajı yazın..." required></textarea>
+                    <button type="submit" class="btn primary">Mesajı Kuyruğa Ekle</button>
+                </form>
+
+                <form id="mediaForm" class="form tab-panel" data-panel="mediaTab" enctype="multipart/form-data">
+                    <label class="field-label" for="mediaPhone">Telefon Numarası</label>
+                    <input type="text" id="mediaPhone" placeholder="905XXXXXXXXX veya 05XXXXXXXXX" required />
+                    <label class="field-label" for="mediaCaption">Açıklama (Opsiyonel)</label>
+                    <input type="text" id="mediaCaption" placeholder="Dosya açıklaması" />
+                    <label class="field-label" for="mediaFile">Dosya</label>
+                    <input type="file" id="mediaFile" required />
+                    <button type="submit" class="btn secondary">Medyayı Kuyruğa Ekle</button>
+                </form>
+            </article>
         </section>
-        <section class="card">
-            <h2>QR Kod</h2>
-            <div class="qr-wrap">
-                <img id="qrImage" alt="QR" />
-                <div class="qr-placeholder" id="qrPlaceholder">QR Bekleniyor</div>
-            </div>
-            <div class="hint">WhatsApp ile QR kodu okutun</div>
-        </section>
-        <section class="card">
-            <h2>Mesaj Gönder</h2>
-            <form id="textForm" class="form">
-                <input type="text" id="textPhone" placeholder="Telefon (90XXXXXXXXXX)" required />
-                <input type="text" id="textMessage" placeholder="Mesaj" required />
-                <button type="submit" class="primary">Gönder</button>
-            </form>
-            <h2>Medya Gönder</h2>
-            <form id="mediaForm" class="form" enctype="multipart/form-data">
-                <input type="text" id="mediaPhone" placeholder="Telefon (90XXXXXXXXXX)" required />
-                <input type="text" id="mediaCaption" placeholder="Açıklama" />
-                <input type="file" id="mediaFile" required />
-                <button type="submit" class="secondary">Medya Gönder</button>
-            </form>
-            <div id="toast" class="toast"></div>
-        </section>
-        <section class="card">
-            <h2>Canlı Log</h2>
-            <div id="logBox" class="log"></div>
+
+        <section class="grid-bottom">
+            <article class="card">
+                <div class="card-head">
+                    <h2>Son Gönderimler</h2>
+                    <span class="badge" id="historyCount">0 kayıt</span>
+                </div>
+                <div class="table-wrap">
+                    <table class="history-table">
+                        <thead>
+                            <tr>
+                                <th>Saat</th>
+                                <th>Hedef</th>
+                                <th>Tür</th>
+                                <th>İçerik</th>
+                                <th>Durum</th>
+                            </tr>
+                        </thead>
+                        <tbody id="historyBody">
+                            <tr><td colspan="5" class="empty-cell">Henüz gönderim kaydı yok</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </article>
+
+            <article class="card">
+                <div class="card-head">
+                    <h2>Canlı Log</h2>
+                    <div class="log-actions">
+                        <button id="clearLogBtn" class="btn-mini">Temizle</button>
+                        <button id="downloadLogBtn" class="btn-mini">İndir (.txt)</button>
+                    </div>
+                </div>
+                <div id="logBox" class="log"></div>
+            </article>
         </section>
     </main>
+
+    <div id="toast" class="toast"></div>
     <script src="/app.js"></script>
 </body>
 </html>

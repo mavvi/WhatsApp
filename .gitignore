@@ -3,6 +3,7 @@ nodejs/
 .env
 baileys_auth_info/
 uploads/
+backups/
 .pm2/
 wa_version_cache.json
 *.log

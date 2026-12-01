@@ -126,6 +126,12 @@ function Save-GlobalInstallDir($dir) {
 function Write-EnvFile($dir, $port, $repo, $token) {
     $cleanDir = $dir.TrimEnd('\')
     $envFile = Join-Path $cleanDir ".env"
+    $existing = Read-EnvMap $cleanDir
+    $webhook  = if ($existing.ContainsKey("ALERT_WEBHOOK_URL")) { $existing["ALERT_WEBHOOK_URL"] } else { "" }
+    $tgToken  = if ($existing.ContainsKey("TELEGRAM_BOT_TOKEN")) { $existing["TELEGRAM_BOT_TOKEN"] } else { "" }
+    $tgChat   = if ($existing.ContainsKey("TELEGRAM_CHAT_ID")) { $existing["TELEGRAM_CHAT_ID"] } else { "" }
+    $cooldown = if ($existing.ContainsKey("ALERT_COOLDOWN_MINUTES") -and $existing["ALERT_COOLDOWN_MINUTES"]) { $existing["ALERT_COOLDOWN_MINUTES"] } else { "15" }
+
     $content = @(
         "# Makineye ozel ayarlar (bu dosya Git'e gonderilmez)"
         "INSTALL_DIR=$cleanDir"
@@ -134,6 +140,12 @@ function Write-EnvFile($dir, $port, $repo, $token) {
         "# Otomatik Git guncellemesi (guncelle.bat) icin sadece okuma yetkili GitHub token"
         "GITHUB_REPO=$repo"
         "GITHUB_TOKEN=$token"
+        ""
+        "# Istege bagli oturum dusme/kopma bildirimleri (bos birakilirsa kapali)"
+        "ALERT_WEBHOOK_URL=$webhook"
+        "TELEGRAM_BOT_TOKEN=$tgToken"
+        "TELEGRAM_CHAT_ID=$tgChat"
+        "ALERT_COOLDOWN_MINUTES=$cooldown"
     )
     Set-Content -Path $envFile -Value $content -Encoding ASCII
     Save-GlobalInstallDir $cleanDir
@@ -592,6 +604,141 @@ function Invoke-EditSettings {
     }
 }
 
+function Invoke-BackupSession {
+    Write-Title "OTURUM YEDEKLEME (BACKUP)"
+    if (-not (Test-Path $script:InstallDir)) {
+        Write-Err "Kurulum klasoru bulunamadi: $($script:InstallDir)"
+        return
+    }
+    $authDir = Join-Path $script:InstallDir "baileys_auth_info"
+    $envFile = Join-Path $script:InstallDir ".env"
+    if (-not (Test-Path $authDir) -and -not (Test-Path $envFile)) {
+        Write-Err "Yedeklenecek oturum (baileys_auth_info) veya .env bulunamadi."
+        return
+    }
+
+    $backupDir = Join-Path $script:InstallDir "backups"
+    if (-not (Test-Path $backupDir)) { New-Item -ItemType Directory -Path $backupDir -Force | Out-Null }
+
+    $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
+    $defaultZip = Join-Path $backupDir "whatsapp-backup-$($env:COMPUTERNAME)-$stamp.zip"
+    $targetZip = $defaultZip
+    if (-not $script:AutoAction) {
+        $inZip = Read-Host "Yedek dosya yolu [$defaultZip]"
+        if ($inZip) { $targetZip = $inZip.Trim() }
+    } elseif ($env:WA_BACKUP_PATH) {
+        $targetZip = $env:WA_BACKUP_PATH.Trim()
+    }
+
+    $parentDir = Split-Path -Parent $targetZip
+    if ($parentDir -and -not (Test-Path $parentDir)) { New-Item -ItemType Directory -Path $parentDir -Force | Out-Null }
+
+    $tmpStage = Join-Path $env:TEMP ("wa-backup-stage-" + [Guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Path $tmpStage -Force | Out-Null
+    try {
+        if (Test-Path $authDir) {
+            Copy-Item -Path $authDir -Destination (Join-Path $tmpStage "baileys_auth_info") -Recurse -Force
+        }
+        if (Test-Path $envFile) {
+            Copy-Item -Path $envFile -Destination (Join-Path $tmpStage ".env") -Force
+        }
+        if (Test-Path $targetZip) { Remove-Item $targetZip -Force }
+        Compress-Archive -Path (Join-Path $tmpStage "*") -DestinationPath $targetZip -CompressionLevel Optimal
+        Write-Ok "Oturum ve .env basariyla yedeklendi:"
+        Write-Host "    $targetZip" -ForegroundColor Green
+    } catch {
+        Write-Err "Yedekleme basarisiz: $($_.Exception.Message)"
+    } finally {
+        Remove-Item $tmpStage -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Invoke-RestoreSession {
+    Write-Title "OTURUM GERI YUKLEME (RESTORE)"
+    if (-not (Test-Path $script:InstallDir)) {
+        Write-Err "Kurulum klasoru bulunamadi: $($script:InstallDir). Once [1] Tam Kurulum yapin."
+        return
+    }
+
+    $zipPath = if ($env:WA_BACKUP_PATH) { $env:WA_BACKUP_PATH.Trim() } else { "" }
+    if (-not $zipPath) {
+        $backupDir = Join-Path $script:InstallDir "backups"
+        if (Test-Path $backupDir) {
+            $zips = Get-ChildItem $backupDir -Filter "*.zip" | Sort-Object LastWriteTime -Descending
+            if ($zips.Count -gt 0) {
+                Write-Host "  Mevcut yedekler:" -ForegroundColor Gray
+                for ($i = 0; $i -lt [Math]::Min($zips.Count, 5); $i++) {
+                    Write-Host "    [$($i + 1)] $($zips[$i].FullName)" -ForegroundColor Cyan
+                }
+                Write-Host ""
+            }
+        }
+        $zipPath = (Read-Host "Geri yuklenecek .zip dosya yolunu girin").Trim().Trim('"')
+    }
+
+    if (-not $zipPath -or -not (Test-Path $zipPath)) {
+        Write-Err "Yedek dosyasi bulunamadi: $zipPath"
+        return
+    }
+
+    $pm2Cmd = Join-Path $script:InstallDir "node_modules\.bin\pm2.cmd"
+    if (Test-Path $pm2Cmd) {
+        Write-Info "Geri yukleme oncesi servis durduruluyor..."
+        $env:PM2_HOME = Join-Path $script:InstallDir ".pm2"
+        & cmd.exe /c "`"$pm2Cmd`" stop whatsapp-api >nul 2>&1"
+        Start-Sleep -Seconds 2
+    }
+
+    $tmpExtract = Join-Path $env:TEMP ("wa-restore-" + [Guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Path $tmpExtract -Force | Out-Null
+    try {
+        Expand-Archive -Path $zipPath -DestinationPath $tmpExtract -Force
+        $srcAuth = Join-Path $tmpExtract "baileys_auth_info"
+        $srcEnv  = Join-Path $tmpExtract ".env"
+
+        if (Test-Path $srcAuth) {
+            $dstAuth = Join-Path $script:InstallDir "baileys_auth_info"
+            if (Test-Path $dstAuth) { Remove-Item $dstAuth -Recurse -Force }
+            Copy-Item -Path $srcAuth -Destination $dstAuth -Recurse -Force
+            Write-Ok "baileys_auth_info geri yuklendi."
+        } else {
+            Write-Warn "Yedek icinde baileys_auth_info bulunamadi."
+        }
+
+        if (Test-Path $srcEnv) {
+            Copy-Item -Path $srcEnv -Destination (Join-Path $script:InstallDir ".env") -Force
+            # INSTALL_DIR degerini yeni makinenin dizinine gore guncelle
+            $m = Read-EnvMap $script:InstallDir
+            $p = if ($m["PORT"]) { $m["PORT"] } else { "3000" }
+            $r = if ($m["GITHUB_REPO"]) { $m["GITHUB_REPO"] } else { $script:RepoUrl }
+            $t = if ($m["GITHUB_TOKEN"]) { $m["GITHUB_TOKEN"] } else { $script:GitHubToken }
+            Write-EnvFile -dir $script:InstallDir -port $p -repo $r -token $t
+        }
+
+        Start-OrRestart-Service | Out-Null
+        Show-HealthCheck -openBrowser $false
+        Write-Ok "Oturum geri yukleme tamamlandi (QR okutmadan baglanmasi beklenir)."
+    } catch {
+        Write-Err "Geri yukleme basarisiz: $($_.Exception.Message)"
+    } finally {
+        Remove-Item $tmpExtract -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Invoke-BackupMenu {
+    Write-Title "OTURUM YEDEKLEME VE GERI YUKLEME"
+    Write-Host "  [1] Oturumu Yedekle (baileys_auth_info + .env -> .zip)" -ForegroundColor Green
+    Write-Host "  [2] Yedekten Geri Yukle (.zip -> Oturum + .env)" -ForegroundColor Cyan
+    Write-Host "  [0] Geri Don" -ForegroundColor DarkGray
+    Write-Host ""
+    $sub = Read-Host "Seciminiz"
+    switch ($sub) {
+        "1" { Invoke-BackupSession }
+        "2" { Invoke-RestoreSession }
+        default { return }
+    }
+}
+
 function Invoke-Uninstall {
     Write-Title "KALDIRMA (UNINSTALL)"
     if (-not (Require-Admin)) { return }
@@ -672,8 +819,10 @@ if ($script:AutoAction) {
         "schedule" { Register-ScheduledTasks | Out-Null }
         "repair"    { Invoke-Repair }
         "status"    { Show-HealthCheck -openBrowser $false }
+        "backup"    { Invoke-BackupSession }
+        "restore"   { Invoke-RestoreSession }
         "uninstall" { Invoke-Uninstall }
-        default     { Write-Err "Gecersiz WA_ACTION: $($script:AutoAction) (install|update|prereqs|schedule|repair|status|uninstall)" }
+        default     { Write-Err "Gecersiz WA_ACTION: $($script:AutoAction) (install|update|prereqs|schedule|repair|status|backup|restore|uninstall)" }
     }
     return
 }
@@ -700,7 +849,8 @@ while ($true) {
     Write-Host "  [5] Windows Otomatik Baslangic & Haftalik Guncelleme Gorevlerini Kur" -ForegroundColor White
     Write-Host "  [6] Durum, Saglik Kontrolu ve Yonetim Panelini Ac" -ForegroundColor White
     Write-Host "  [7] Onarim (Temiz npm install + PM2 Yeniden Kur, Oturumu Koru)" -ForegroundColor Yellow
-    Write-Host "  [8] Kaldir (Uninstall: Servis, Gorevler ve Firewall Temizle)" -ForegroundColor Red
+    Write-Host "  [8] Oturum Yedekle / Geri Yukle (Backup & Restore .zip)" -ForegroundColor Cyan
+    Write-Host "  [9] Kaldir (Uninstall: Servis, Gorevler ve Firewall Temizle)" -ForegroundColor Red
     Write-Host "  [0] Cikis" -ForegroundColor DarkGray
     Write-Host ""
 
@@ -713,7 +863,8 @@ while ($true) {
         "5" { Register-ScheduledTasks | Out-Null }
         "6" { Show-HealthCheck -openBrowser $true }
         "7" { Invoke-Repair }
-        "8" { Invoke-Uninstall }
+        "8" { Invoke-BackupMenu }
+        "9" { Invoke-Uninstall }
         "0" { Write-Info "Cikiliyor..."; return }
         default { Write-Warn "Gecersiz secim!" }
     }

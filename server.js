@@ -7,6 +7,8 @@ if (!global.crypto) {
 require('dotenv').config();
 const express = require('express');
 const https = require('https');
+const http = require('http');
+const os = require('os');
 const baileys = require('@whiskeysockets/baileys');
 const makeWASocket = baileys.makeWASocket || baileys.default;
 const {
@@ -29,12 +31,25 @@ const Bottleneck = require('bottleneck');
 
 // --- 2. AYARLAR VE DİZİNLER ---
 const PORT = Number(process.env.PORT) || 3000;
+const HOSTNAME = os.hostname();
 const UPLOAD_DIR = path.join(__dirname, 'uploads');
 const AUTH_DIR = path.join(__dirname, 'baileys_auth_info');
 const VERSION_CACHE_FILE = path.join(__dirname, 'wa_version_cache.json');
-const FALLBACK_WA_VERSION = [2, 3000, 1056658690];
+const FALLBACK_WA_VERSION = [2, 3000, 1056665813];
 const VERSION_REFRESH_INTERVAL_MS = 6 * 60 * 60 * 1000; // 6 saat
 const UPLOAD_MAX_AGE_MS = 60 * 60 * 1000; // 1 saat
+
+// İsteğe bağlı bildirim ayarları (.env içinden; boşsa tamamen kapalı)
+const ALERT_WEBHOOK_URL = (process.env.ALERT_WEBHOOK_URL || '').trim();
+const TELEGRAM_BOT_TOKEN = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
+const TELEGRAM_CHAT_ID = (process.env.TELEGRAM_CHAT_ID || '').trim();
+const ALERT_COOLDOWN_MS = (Number(process.env.ALERT_COOLDOWN_MINUTES) || 15) * 60 * 1000;
+const ALERTS_ENABLED = Boolean(ALERT_WEBHOOK_URL || (TELEGRAM_BOT_TOKEN && TELEGRAM_CHAT_ID));
+
+let BAILEYS_PKG_VERSION = 'bilinmiyor';
+try {
+    BAILEYS_PKG_VERSION = require('@whiskeysockets/baileys/package.json').version;
+} catch (e) {}
 
 if (!fs.existsSync(UPLOAD_DIR)) fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 if (!fs.existsSync(AUTH_DIR)) fs.mkdirSync(AUTH_DIR, { recursive: true });
@@ -61,8 +76,32 @@ let reconnectAttempts = 0;
 let isConnected = false;
 let qrCodeData = '';
 let currentWaVersion = null;
+let connectedUser = null;
 let sentCount = 0;
 let failedCount = 0;
+let lastDisconnectAlertAt = 0;
+let messageSeq = 0;
+
+const MAX_RECENT_MESSAGES = 20;
+const MAX_RECENT_LOGS = 80;
+let recentMessages = [];
+let recentLogs = [];
+
+function recordMessage(entry) {
+    recentMessages.unshift(entry);
+    if (recentMessages.length > MAX_RECENT_MESSAGES) {
+        recentMessages = recentMessages.slice(0, MAX_RECENT_MESSAGES);
+    }
+    sendEvent('history', recentMessages);
+}
+
+function updateMessage(id, patch) {
+    const item = recentMessages.find((m) => m.id === id);
+    if (item) {
+        Object.assign(item, patch);
+        sendEvent('history', recentMessages);
+    }
+}
 
 // SSE Clients (Canlı Log ve Durum için)
 let clients = [];
@@ -77,13 +116,21 @@ function sendEvent(type, data) {
         }
     });
 }
+function pushLog(level, msg) {
+    const entry = { level, msg, time: new Date().toISOString() };
+    recentLogs.push(entry);
+    if (recentLogs.length > MAX_RECENT_LOGS) {
+        recentLogs = recentLogs.slice(-MAX_RECENT_LOGS);
+    }
+    sendEvent('log', entry);
+}
 function appLog(msg) {
     console.log(msg);
-    sendEvent('log', { level: 'INFO', msg });
+    pushLog('INFO', msg);
 }
 function appError(msg) {
     console.error(msg);
-    sendEvent('log', { level: 'ERROR', msg });
+    pushLog('ERROR', msg);
 }
 
 // SSE bağlantılarını canlı tut (30 saniyede bir heartbeat)
@@ -98,7 +145,99 @@ setInterval(() => {
     });
 }, 30000).unref();
 
-// --- 4. YARDIMCI FONKSİYONLAR ---
+// --- 4. İSTEĞE BAĞLI BİLDİRİM SİSTEMİ (WEBHOOK / TELEGRAM) ---
+function postJson(targetUrl, bodyObj, timeoutMs = 10000) {
+    return new Promise((resolve, reject) => {
+        try {
+            const parsed = new URL(targetUrl);
+            const lib = parsed.protocol === 'http:' ? http : https;
+            const payload = JSON.stringify(bodyObj);
+            const req = lib.request(
+                {
+                    hostname: parsed.hostname,
+                    port: parsed.port || (parsed.protocol === 'http:' ? 80 : 443),
+                    path: parsed.pathname + parsed.search,
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Content-Length': Buffer.byteLength(payload)
+                    },
+                    timeout: timeoutMs
+                },
+                (res) => {
+                    res.resume();
+                    if (res.statusCode >= 200 && res.statusCode < 300) {
+                        resolve(res.statusCode);
+                    } else {
+                        reject(new Error(`HTTP ${res.statusCode}`));
+                    }
+                }
+            );
+            req.on('timeout', () => req.destroy(new Error('Zaman asimi')));
+            req.on('error', reject);
+            req.write(payload);
+            req.end();
+        } catch (e) {
+            reject(e);
+        }
+    });
+}
+
+async function sendAlert(eventType, title, detail = '', bypassCooldown = false) {
+    if (!ALERTS_ENABLED) return { sent: false, reason: 'disabled' };
+
+    const now = Date.now();
+    if (!bypassCooldown && (now - lastDisconnectAlertAt) < ALERT_COOLDOWN_MS) {
+        return { sent: false, reason: 'cooldown' };
+    }
+    if (!bypassCooldown) {
+        lastDisconnectAlertAt = now;
+    }
+
+    const header = `[${HOSTNAME}:${PORT}] ${title}`;
+    const fullText = detail ? `${header}\n${detail}` : header;
+    const results = [];
+
+    if (ALERT_WEBHOOK_URL) {
+        try {
+            await postJson(ALERT_WEBHOOK_URL, {
+                event: eventType,
+                host: HOSTNAME,
+                port: PORT,
+                title,
+                detail,
+                text: fullText,
+                content: fullText,
+                timestamp: new Date().toISOString()
+            });
+            results.push('webhook:ok');
+        } catch (e) {
+            appError(`>> Webhook bildirim hatası: ${e.message}`);
+            results.push(`webhook:err(${e.message})`);
+        }
+    }
+
+    if (TELEGRAM_BOT_TOKEN && TELEGRAM_CHAT_ID) {
+        try {
+            const tgUrl = `https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage`;
+            await postJson(tgUrl, {
+                chat_id: TELEGRAM_CHAT_ID,
+                text: fullText
+            });
+            results.push('telegram:ok');
+        } catch (e) {
+            appError(`>> Telegram bildirim hatası: ${e.message}`);
+            results.push(`telegram:err(${e.message})`);
+        }
+    }
+
+    if (results.some((r) => r.endsWith(':ok'))) {
+        appLog(`>> Bildirim gönderildi (${eventType}): ${results.join(', ')}`);
+    }
+    return { sent: results.some((r) => r.endsWith(':ok')), results };
+}
+
+// --- 5. YARDIMCI FONKSİYONLAR ---
 const slugify = (text) => {
     const trMap = {
         'ç':'c','Ç':'C','ğ':'g','Ğ':'G','ş':'s','Ş':'S','ü':'u','Ü':'U','ı':'i','İ':'I','ö':'o','Ö':'O'
@@ -176,6 +315,37 @@ function fetchWaWebVersionDirect(timeoutMs = 10000) {
         req.on('timeout', () => {
             req.destroy(new Error('Zaman asimi'));
         });
+        req.on('error', reject);
+    });
+}
+
+function fetchLatestBaileysNpmVersion(timeoutMs = 8000) {
+    return new Promise((resolve, reject) => {
+        const req = https.get(
+            'https://registry.npmjs.org/@whiskeysockets/baileys/latest',
+            {
+                headers: { 'Accept': 'application/json', 'User-Agent': 'WhatsApp-API-Server' },
+                timeout: timeoutMs
+            },
+            (res) => {
+                if (res.statusCode !== 200) {
+                    res.resume();
+                    return reject(new Error(`HTTP ${res.statusCode}`));
+                }
+                let body = '';
+                res.setEncoding('utf8');
+                res.on('data', (chunk) => { body += chunk; });
+                res.on('end', () => {
+                    try {
+                        const parsed = JSON.parse(body);
+                        resolve(parsed.version || null);
+                    } catch (e) {
+                        reject(e);
+                    }
+                });
+            }
+        );
+        req.on('timeout', () => req.destroy(new Error('Zaman asimi')));
         req.on('error', reject);
     });
 }
@@ -268,7 +438,25 @@ async function waitForConnection(maxWaitMs = 15000) {
     return isConnected && !!sock;
 }
 
-// --- 5. WHATSAPP BAĞLANTI MANTIĞI ---
+function getStatusPayload() {
+    return {
+        state: isConnected ? 'Bağlı' : (qrCodeData ? 'QR Bekleniyor' : 'Bağlanıyor'),
+        connected: isConnected,
+        sentCount,
+        failedCount,
+        pending: limiter.queued() || 0,
+        qrAvailable: !!qrCodeData,
+        waVersion: currentWaVersion ? currentWaVersion.join('.') : null,
+        baileysVersion: BAILEYS_PKG_VERSION,
+        user: connectedUser,
+        hostname: HOSTNAME,
+        port: PORT,
+        uptimeSeconds: Math.floor(process.uptime()),
+        alertsEnabled: ALERTS_ENABLED
+    };
+}
+
+// --- 6. WHATSAPP BAĞLANTI MANTIĞI ---
 function scheduleReconnect(ms = 3000) {
     if (reconnectTimer) clearTimeout(reconnectTimer);
     reconnectTimer = setTimeout(() => {
@@ -323,23 +511,38 @@ async function connectToWhatsApp() {
                 reconnectAttempts = 0;
                 qrCodeData = await qrcode.toDataURL(qr);
                 isConnected = false;
+                connectedUser = null;
                 appLog('>> Yeni QR kod oluşturuldu. WhatsApp ile okutun.');
+                sendEvent('status', getStatusPayload());
             }
             if (connection === 'open') {
+                const rawId = currentSock?.user?.id || state?.creds?.me?.id || '';
+                const phone = rawId.split(':')[0].split('@')[0] || '';
+                const name = currentSock?.user?.name || state?.creds?.me?.name || '';
+                connectedUser = phone ? { id: rawId, phone, name } : null;
                 reconnectAttempts = 0;
-                appLog('>> WhatsApp Bağlandı! Medya ayrımı ve Anti-Ban aktif.');
+                appLog(`>> WhatsApp Bağlandı${phone ? ` (+${phone})` : ''}! Medya ayrımı ve Anti-Ban aktif.`);
                 isConnected = true;
                 qrCodeData = '';
+                sendEvent('status', getStatusPayload());
             }
             if (connection === 'close') {
                 isConnected = false;
+                connectedUser = null;
                 const statusCode = (lastDisconnect?.error)?.output?.statusCode;
                 const reason = (lastDisconnect?.error)?.message || '';
+                sendEvent('status', getStatusPayload());
 
                 if (statusCode === DisconnectReason.loggedOut) {
                     reconnectAttempts = 0;
                     appLog('>> Oturum kapatıldı (Logged Out). Lütfen yeniden QR okutun.');
                     qrCodeData = '';
+                    sendAlert(
+                        'logged_out',
+                        'WhatsApp Oturumu Kapandi (Logged Out)',
+                        'Panelden yeni QR kod okutulmasi gerekiyor.',
+                        true
+                    ).catch(() => {});
                     try {
                         fs.rmSync(AUTH_DIR, { recursive: true, force: true });
                         fs.mkdirSync(AUTH_DIR, { recursive: true });
@@ -351,12 +554,24 @@ async function connectToWhatsApp() {
                     scheduleReconnect(1500);
                 } else if (statusCode === DisconnectReason.connectionReplaced) {
                     appError('>> Oturum başka bir cihaz/örnek tarafından devralındı (440). 15 sn sonra tekrar denenecek.');
+                    sendAlert(
+                        'connection_replaced',
+                        'WhatsApp Oturumu Baska Bir Cihaz Tarafindan Devralindi (440)',
+                        'Ayni oturum iki yerde birden acik olabilir.'
+                    ).catch(() => {});
                     scheduleReconnect(15000);
                 } else {
                     reconnectAttempts++;
                     const backoffMs = Math.min(3000 * Math.pow(2, Math.min(reconnectAttempts - 1, 4)), 60000);
                     const detail = `kod: ${statusCode ?? 'bilinmiyor'}${reason ? ', ' + reason : ''}`;
                     appLog(`>> Bağlantı koptu (${detail}), ${Math.round(backoffMs / 1000)} sn sonra yeniden bağlanılıyor...`);
+                    if (reconnectAttempts >= 3) {
+                        sendAlert(
+                            'disconnected',
+                            'WhatsApp Baglantisi Uzun Suredir Kopuk',
+                            `Ardisik ${reconnectAttempts} deneme basarisiz (${detail}).`
+                        ).catch(() => {});
+                    }
                     scheduleReconnect(backoffMs);
                 }
             }
@@ -369,7 +584,7 @@ async function connectToWhatsApp() {
     }
 }
 
-// --- 6. DOSYA YÜKLEME (MULTER) ---
+// --- 7. DOSYA YÜKLEME (MULTER) ---
 const storage = multer.diskStorage({
     destination: (req, file, cb) => cb(null, UPLOAD_DIR),
     filename: (req, file, cb) => {
@@ -378,7 +593,7 @@ const storage = multer.diskStorage({
 });
 const upload = multer({ storage }).single('file');
 
-// --- 7. API ENDPOINTS ---
+// --- 8. API ENDPOINTS ---
 
 app.get('/health', (req, res) => {
     res.json({
@@ -386,25 +601,69 @@ app.get('/health', (req, res) => {
         connected: isConnected,
         state: isConnected ? 'connected' : (qrCodeData ? 'qr' : 'connecting'),
         waVersion: currentWaVersion ? currentWaVersion.join('.') : null,
+        baileysVersion: BAILEYS_PKG_VERSION,
+        hostname: HOSTNAME,
+        port: PORT,
         uptimeSeconds: Math.floor(process.uptime()),
+        alertsEnabled: ALERTS_ENABLED,
         timestamp: new Date().toISOString()
     });
 });
 
 app.get('/status', (req, res) => {
+    res.json(getStatusPayload());
+});
+
+app.get('/history', (req, res) => {
+    res.json({ items: recentMessages });
+});
+
+app.get('/check-update', async (req, res) => {
+    const waCurrent = currentWaVersion ? currentWaVersion.join('.') : null;
+    let waLatest = null;
+    let baileysLatest = null;
+
+    try {
+        const v = await fetchWaWebVersionDirect(8000);
+        if (isValidVersionTuple(v)) {
+            waLatest = v.join('.');
+            writeCachedWaVersion(v);
+        }
+    } catch (e) {}
+
+    try {
+        baileysLatest = await fetchLatestBaileysNpmVersion(8000);
+    } catch (e) {}
+
     res.json({
-        state: isConnected ? 'Bağlı' : (qrCodeData ? 'QR Bekleniyor' : 'Bağlanıyor'),
-        connected: isConnected,
-        sentCount,
-        failedCount,
-        pending: limiter.queued() || 0,
-        qrAvailable: !!qrCodeData,
-        waVersion: currentWaVersion ? currentWaVersion.join('.') : null
+        waCurrent,
+        waLatest,
+        waUpdateAvailable: Boolean(waCurrent && waLatest && waCurrent !== waLatest),
+        baileysCurrent: BAILEYS_PKG_VERSION,
+        baileysLatest,
+        baileysUpdateAvailable: Boolean(baileysLatest && BAILEYS_PKG_VERSION !== baileysLatest),
+        checkedAt: new Date().toISOString()
     });
 });
 
+app.post('/test-alert', async (req, res) => {
+    if (!ALERTS_ENABLED) {
+        return res.status(400).json({
+            success: false,
+            error: 'Bildirim ayari tanimli degil (.env icinde ALERT_WEBHOOK_URL veya TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID ekleyin).'
+        });
+    }
+    const result = await sendAlert(
+        'test',
+        'WhatsApp API Test Bildirimi',
+        `Durum: ${isConnected ? 'Bagli' : 'Bagli degil'} | WA Web v${currentWaVersion ? currentWaVersion.join('.') : '-'}`,
+        true
+    );
+    res.json({ success: result.sent, ...result });
+});
+
 app.get('/qr', (req, res) => {
-    if (isConnected) return res.json({ status: 'connected' });
+    if (isConnected) return res.json({ status: 'connected', user: connectedUser });
     if (qrCodeData) return res.json({ status: 'qr', dataUrl: qrCodeData });
     res.status(404).json({ status: 'waiting' });
 });
@@ -427,7 +686,9 @@ app.post('/reset-session', async (req, res) => {
         try { oldSock.end(undefined); } catch (e) {}
     }
     isConnected = false;
+    connectedUser = null;
     qrCodeData = '';
+    sendEvent('status', getStatusPayload());
     reconnectTimer = setTimeout(() => {
         reconnectTimer = null;
         try {
@@ -448,6 +709,15 @@ app.get('/events', (req, res) => {
     const client = { res };
     clients.push(client);
 
+    // Yeni bağlanan panele son logları, durumu ve geçmişi hemen aktar
+    try {
+        res.write(`event: status\ndata: ${JSON.stringify(getStatusPayload())}\n\n`);
+        res.write(`event: history\ndata: ${JSON.stringify(recentMessages)}\n\n`);
+        for (const entry of recentLogs.slice(-30)) {
+            res.write(`event: log\ndata: ${JSON.stringify(entry)}\n\n`);
+        }
+    } catch (e) {}
+
     req.on('close', () => {
         clients = clients.filter((c) => c !== client);
     });
@@ -458,7 +728,19 @@ app.post('/send-message', (req, res) => {
     if (!isConnected) return res.status(503).json({ error: 'WhatsApp bağlı değil' });
     if (!phone || !message) return res.status(400).json({ error: 'Telefon ve mesaj zorunludur' });
 
-    res.json({ success: true, message: 'Mesaj kuyruğa alındı.' });
+    const msgId = ++messageSeq;
+    const msgText = String(message);
+    recordMessage({
+        id: msgId,
+        time: new Date().toISOString(),
+        phone: String(phone),
+        type: 'text',
+        preview: msgText.length > 60 ? msgText.slice(0, 60) + '...' : msgText,
+        status: 'queued',
+        error: null
+    });
+
+    res.json({ success: true, message: 'Mesaj kuyruğa alındı.', id: msgId });
 
     limiter.schedule(async () => {
         try {
@@ -469,12 +751,16 @@ app.post('/send-message', (req, res) => {
             if (!ready) {
                 throw new Error('WhatsApp bağlantısı gönderim sırasında kapalıydı');
             }
-            await sock.sendMessage(formatJID(phone), { text: String(message) });
+            await sock.sendMessage(formatJID(phone), { text: msgText });
             sentCount++;
+            updateMessage(msgId, { status: 'sent', finishedAt: new Date().toISOString() });
             appLog(`>> Metin iletildi: ${phone}`);
+            sendEvent('status', getStatusPayload());
         } catch (error) {
             failedCount++;
+            updateMessage(msgId, { status: 'failed', error: error.message, finishedAt: new Date().toISOString() });
             appError(`>> Metin hatası: ${error.message}`);
+            sendEvent('status', getStatusPayload());
         }
     });
 });
@@ -503,7 +789,24 @@ app.post('/send-media', (req, res) => {
             return res.status(400).json({ success: false, error: 'Telefon numarası zorunludur' });
         }
 
-        res.json({ success: true, message: 'Medya kuyruğa alındı.' });
+        const ext = path.extname(filePath).toLowerCase();
+        const mimeType = req.file.mimetype || 'application/octet-stream';
+        const isImage = ['.jpg', '.jpeg', '.png', '.webp'].includes(ext) || mimeType.includes('image');
+        const isVideo = ['.mp4', '.mov'].includes(ext) || mimeType.includes('video');
+        const mediaType = isImage ? 'image' : (isVideo ? 'video' : 'document');
+
+        const msgId = ++messageSeq;
+        recordMessage({
+            id: msgId,
+            time: new Date().toISOString(),
+            phone: String(phone),
+            type: mediaType,
+            preview: req.file.originalname + (caption ? ` — ${String(caption).slice(0, 40)}` : ''),
+            status: 'queued',
+            error: null
+        });
+
+        res.json({ success: true, message: 'Medya kuyruğa alındı.', id: msgId });
 
         limiter.schedule(async () => {
             try {
@@ -517,12 +820,6 @@ app.post('/send-media', (req, res) => {
                 }
 
                 const buffer = await fs.promises.readFile(filePath);
-                const ext = path.extname(filePath).toLowerCase();
-                const mimeType = req.file.mimetype || 'application/octet-stream';
-
-                const isImage = ['.jpg', '.jpeg', '.png', '.webp'].includes(ext) || mimeType.includes('image');
-                const isVideo = ['.mp4', '.mov'].includes(ext) || mimeType.includes('video');
-
                 let messageOptions = {};
 
                 if (isImage) {
@@ -554,11 +851,15 @@ app.post('/send-media', (req, res) => {
 
                 await sock.sendMessage(formatJID(phone), messageOptions);
                 sentCount++;
+                updateMessage(msgId, { status: 'sent', finishedAt: new Date().toISOString() });
                 appLog(`>> Gönderim tamamlandı.`);
+                sendEvent('status', getStatusPayload());
 
             } catch (error) {
                 failedCount++;
+                updateMessage(msgId, { status: 'failed', error: error.message, finishedAt: new Date().toISOString() });
                 appError(`>> Medya Hatası: ${error.message}`);
+                sendEvent('status', getStatusPayload());
             } finally {
                 removeFile();
             }
@@ -574,5 +875,5 @@ process.on('uncaughtException', (err) => {
     appError(`>> Beklenmeyen sistem hatası: ${err?.message || err}`);
 });
 
-app.listen(PORT, () => appLog(`Sunucu aktif: ${PORT}`));
+app.listen(PORT, () => appLog(`Sunucu aktif: ${PORT} (${HOSTNAME})${ALERTS_ENABLED ? ' | Bildirimler aktif' : ''}`));
 connectToWhatsApp();
