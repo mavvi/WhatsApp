@@ -28,8 +28,9 @@ irm https://mavvi.github.io/wa | iex
 ```
 
 Açılan menüden `[1] Tam Kurulum` seçildiğinde otomatik olarak:
-- **Node.js LTS** ve **Git** kurulu değilse otomatik indirip sessiz kurar (`winget` veya doğrudan resmi MSI/EXE ile Windows Server dahil her sürümde çalışır).
+- **Git** kurulu değilse bildirir ve otomatik sessiz kurar (`winget` veya resmi GitHub Releases kurulum dosyasıyla Windows Server dahil her sürümde çalışır).
 - Depoyu `--depth 1` ile hızlı klonlar ve `.env` dosyasını oluşturur.
+- Çalışma klasöründe `nodejs\` yoksa bildirir ve resmi `nodejs.org` üzerinden son **Node.js LTS taşınabilir (portable) ZIP** paketini doğrudan `<KurulumDizini>\nodejs\` içine izole olarak kurar.
 - `npm install` ile bağımlılıkları kurar.
 - Seçilen port için **Windows Güvenlik Duvarı (Firewall)** kuralını ekler.
 - PM2 servisini başlatır, **otomatik başlangıç** (`WhatsApp_API_AutoStart`) ve **haftalık otomatik güncelleme** (`WhatsApp_API_AutoUpdate`) görevlerini tanımlar.

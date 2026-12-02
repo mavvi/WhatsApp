@@ -209,66 +209,87 @@ function Invoke-GitWithAuth([string[]]$GitArgs, [string]$WorkDir = "") {
     }
 }
 
-# --- SISTEM GEREKSINIMLERI KURULUMU (NODE.JS LTS + GIT) ---
+# --- SISTEM GEREKSINIMLERI KURULUMU (PORTABLE NODE.JS LTS + GIT) ---
 function Install-NodeJS {
-    $info = Get-NodeInfo
-    if ($info.Found) {
+    param([switch]$ForcePortable)
+
+    $localNode = Join-Path $script:InstallDir "nodejs\node.exe"
+    if (Test-Path $localNode) {
+        $ver = (& $localNode -v 2>$null)
         $major = 0
-        if ($info.Version -match 'v(\d+)') { $major = [int]$Matches[1] }
+        if ($ver -match 'v(\d+)') { $major = [int]$Matches[1] }
         if ($major -ge 18) {
-            Write-Ok "Node.js zaten kurulu: $($info.Version) ($($info.Path))"
+            Write-Ok "Tasinabilir (Portable) Node.js zaten kurulu: $ver ($localNode)"
+            Refresh-SessionPath
             return $true
         }
-        Write-Warn "Eski Node.js surumu tespit edildi ($($info.Version)). LTS surumune yukseltiliyor..."
-    }
-
-    if (-not (Require-Admin)) { return $false }
-
-    # 1. Yontem: winget varsa kullan
-    $winget = Get-Command winget -ErrorAction SilentlyContinue
-    if ($winget) {
-        Write-Info "Node.js LTS winget ile kuruluyor..."
-        & winget install -e --id OpenJS.NodeJS.LTS --silent --accept-package-agreements --accept-source-agreements
-        Refresh-SessionPath
-        if ((Get-NodeInfo).Found) {
-            Write-Ok "Node.js LTS kuruldu: $((Get-NodeInfo).Version)"
-            return $true
+        Write-Warn "Calisma klasorunde eski Portable Node.js surumu tespit edildi ($ver). Son LTS surumune yukseltiliyor..."
+    } else {
+        $sysInfo = Get-NodeInfo
+        if ($sysInfo.Found -and -not $sysInfo.Local) {
+            Write-Warn "Sistemde Node.js ($($sysInfo.Version)) var ancak calisma klasorunde tasinabilir nodejs\ bulunamadi."
+            Write-Info "Izole ve tutarli calisma icin '$($script:InstallDir)\nodejs' icine Portable Node.js LTS kuruluyor..."
+        } else {
+            Write-Warn "Node.js kurulu degil!"
+            Write-Info "Resmi nodejs.org uzerinden son LTS tasinabilir (portable) surum '$($script:InstallDir)\nodejs' klasorune otomatik kuruluyor..."
         }
-        Write-Warn "winget kurulumu dogrulanamadi, resmi MSI kurulumuna geciliyor..."
     }
 
-    # 2. Yontem: Resmi nodejs.org MSI (Windows Server dahil tum sistemlerde calisir)
     try {
-        Write-Info "Resmi nodejs.org uzerinden son LTS surumu sorgulaniyor..."
-        $releases = Invoke-RestMethod -Uri "https://nodejs.org/dist/index.json" -TimeoutSec 30
-        $lts = $releases | Where-Object { $_.lts -and $_.lts -ne $false } | Select-Object -First 1
-        if (-not $lts) { throw "LTS surumu bulunamadi" }
+        if (-not (Test-Path $script:InstallDir)) {
+            New-Item -ItemType Directory -Path $script:InstallDir -Force | Out-Null
+        }
 
         $arch = if ([Environment]::Is64BitOperatingSystem) { "x64" } else { "x86" }
-        $msiName = "node-$($lts.version)-$arch.msi"
-        $msiUrl  = "https://nodejs.org/dist/$($lts.version)/$msiName"
-        $msiPath = Join-Path $env:TEMP $msiName
+        $zipKey = "win-$arch-zip"
 
-        Write-Info "Indiriliyor: $msiUrl"
-        Invoke-WebRequest -Uri $msiUrl -OutFile $msiPath -UseBasicParsing -TimeoutSec 180
+        Write-Info "Resmi nodejs.org uzerinden son LTS surumu sorgulaniyor..."
+        $releases = Invoke-RestMethod -Uri "https://nodejs.org/dist/index.json" -TimeoutSec 30
+        $lts = $releases | Where-Object { $_.lts -and $_.lts -ne $false -and ($_.files -contains $zipKey) } | Select-Object -First 1
+        if (-not $lts) { throw "Uygun LTS portable ZIP surumu bulunamadi ($zipKey)" }
 
-        Write-Info "Node.js $($lts.version) sessiz kuruluyor..."
-        $proc = Start-Process -FilePath "msiexec.exe" -ArgumentList "/i `"$msiPath`" /qn /norestart" -Wait -PassThru
-        Remove-Item $msiPath -Force -ErrorAction SilentlyContinue
+        $folderName = "node-$($lts.version)-win-$arch"
+        $zipName    = "$folderName.zip"
+        $zipUrl     = "https://nodejs.org/dist/$($lts.version)/$zipName"
+        $zipPath    = Join-Path $env:TEMP $zipName
+        $tmpExtract = Join-Path $env:TEMP ("wa-node-extract-" + [Guid]::NewGuid().ToString("N"))
 
-        if ($proc.ExitCode -ne 0 -and $proc.ExitCode -ne 3010) {
-            throw "msiexec cikis kodu: $($proc.ExitCode)"
+        Write-Info "Indiriliyor: $zipUrl"
+        Invoke-WebRequest -Uri $zipUrl -OutFile $zipPath -UseBasicParsing -TimeoutSec 240
+
+        Write-Info "Tasinabilir Node.js ($($lts.version)) cikartiliyor..."
+        Expand-Archive -Path $zipPath -DestinationPath $tmpExtract -Force
+        Remove-Item $zipPath -Force -ErrorAction SilentlyContinue
+
+        $extractedDir = Join-Path $tmpExtract $folderName
+        if (-not (Test-Path (Join-Path $extractedDir "node.exe"))) {
+            throw "Indirilen arsivde node.exe bulunamadi"
         }
+
+        $targetNodeDir = Join-Path $script:InstallDir "nodejs"
+        if (Test-Path $targetNodeDir) {
+            # Eski nodejs\ varsa PM2 durdurulmus olmali; temizleyip yenisini koy
+            $pm2Cmd = Join-Path $script:InstallDir "node_modules\.bin\pm2.cmd"
+            if (Test-Path $pm2Cmd) {
+                $env:PM2_HOME = Join-Path $script:InstallDir ".pm2"
+                & cmd.exe /c "`"$pm2Cmd`" kill >nul 2>&1"
+                Start-Sleep -Seconds 2
+            }
+            Remove-Item $targetNodeDir -Recurse -Force
+        }
+
+        Move-Item -Path $extractedDir -Destination $targetNodeDir -Force
+        Remove-Item $tmpExtract -Recurse -Force -ErrorAction SilentlyContinue
 
         Refresh-SessionPath
-        $after = Get-NodeInfo
-        if ($after.Found) {
-            Write-Ok "Node.js LTS basariyla kuruldu: $($after.Version)"
+        if (Test-Path (Join-Path $targetNodeDir "node.exe")) {
+            $newVer = (& (Join-Path $targetNodeDir "node.exe") -v 2>$null)
+            Write-Ok "Tasinabilir (Portable) Node.js LTS kuruldu: $newVer ($targetNodeDir)"
             return $true
         }
-        throw "Kurulum sonrasi node.exe bulunamadi"
+        throw "Kurulum sonrasi $targetNodeDir\node.exe dogrulanamadi"
     } catch {
-        Write-Err "Node.js kurulumu basarisiz: $($_.Exception.Message)"
+        Write-Err "Portable Node.js kurulumu basarisiz: $($_.Exception.Message)"
         return $false
     }
 }
@@ -280,6 +301,7 @@ function Install-GitForWindows {
         return $true
     }
 
+    Write-Warn "Git for Windows kurulu degil! Otomatik olarak indirilip kurulacak..."
     if (-not (Require-Admin)) { return $false }
 
     # 1. Yontem: winget varsa kullan
@@ -306,7 +328,7 @@ function Install-GitForWindows {
 
         $exePath = Join-Path $env:TEMP $asset.name
         Write-Info "Indiriliyor: $($asset.name)"
-        Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $exePath -UseBasicParsing -TimeoutSec 180
+        Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $exePath -UseBasicParsing -TimeoutSec 240
 
         Write-Info "Git sessiz kuruluyor..."
         $proc = Start-Process -FilePath $exePath -ArgumentList "/VERYSILENT /NORESTART /NOCANCEL /SP-" -Wait -PassThru
@@ -443,14 +465,10 @@ function Invoke-FullInstall {
     Write-Title "TAM KURULUM BASLATILIYOR"
     if (-not (Require-Admin)) { return }
 
-    # 1. Node.js + Git
-    if (-not (Install-NodeJS))        { return }
-    if (-not (Install-GitForWindows)) { return }
-
-    # 2. Hedef klasor ve port/token ayarlari
+    # 1. Hedef klasor, port ve token ayarlari (Portable Node.js bu dizinin icine kurulacak)
     if (-not $script:AutoAction) {
         $dirIn = Read-Host "Kurulum klasoru [$($script:InstallDir)]"
-        if ($dirIn) { $script:InstallDir = $dirIn.Trim() }
+        if ($dirIn) { $script:InstallDir = $dirIn.Trim().TrimEnd('\') }
     }
 
     $port = Get-EffectivePort
@@ -460,6 +478,9 @@ function Invoke-FullInstall {
     }
 
     $tok = Get-EffectiveToken
+
+    # 2. Git kontrolu ve gerekiyorsa otomatik kurulum
+    if (-not (Install-GitForWindows)) { return }
 
     # 3. Git clone (hizli --depth 1) veya mevcut repo guncelle
     if (Test-Path (Join-Path $script:InstallDir ".git")) {
@@ -471,7 +492,7 @@ function Invoke-FullInstall {
     } else {
         if ((Test-Path $script:InstallDir) -and (Get-ChildItem $script:InstallDir -Force | Measure-Object).Count -gt 0) {
             Write-Warn "$($script:InstallDir) klasoru bos degil ve .git icermiyor."
-            Write-Info "Mevcut klasor git deposuna baglaniyor (baileys_auth_info ve .env korunur)..."
+            Write-Info "Mevcut klasor git deposuna baglaniyor (baileys_auth_info, nodejs ve .env korunur)..."
             Invoke-GitWithAuth -GitArgs @("init", "-b", "main") -WorkDir $script:InstallDir | Out-Null
             Invoke-GitWithAuth -GitArgs @("remote", "add", "origin", $script:RepoUrl) -WorkDir $script:InstallDir | Out-Null
             $rc = Invoke-GitWithAuth -GitArgs @("fetch", "--depth", "1", "origin", "main") -WorkDir $script:InstallDir
@@ -488,10 +509,13 @@ function Invoke-FullInstall {
         Write-Ok "Kodlar indirildi."
     }
 
-    # 4. .env dosyasi olustur / guncelle
+    # 4. Portable Node.js LTS (<InstallDir>\nodejs\ icine izole kurulum)
+    if (-not (Install-NodeJS)) { return }
+
+    # 5. .env dosyasi olustur / guncelle
     Write-EnvFile -dir $script:InstallDir -port $port -repo $script:RepoUrl -token $tok
 
-    # 5. npm install
+    # 6. npm install
     Write-Info "Bagimliliklar kuruluyor (npm install)..."
     Refresh-SessionPath
     $npmCmd = if (Test-Path (Join-Path $script:InstallDir "nodejs\npm.cmd")) { Join-Path $script:InstallDir "nodejs\npm.cmd" } else { "npm" }
@@ -504,12 +528,12 @@ function Invoke-FullInstall {
     }
     Write-Ok "Bagimliliklar kuruldu."
 
-    # 6. Firewall + PM2 + Zamanlanmis Gorevler
+    # 7. Firewall + PM2 + Zamanlanmis Gorevler
     Ensure-FirewallRule $port
     if (-not (Start-OrRestart-Service)) { return }
     Register-ScheduledTasks | Out-Null
 
-    # 7. Saglik kontrolu
+    # 8. Saglik kontrolu
     Show-HealthCheck -openBrowser (-not [bool]$script:AutoAction)
     Write-Ok "TAM KURULUM BASARIYLA TAMAMLANDI!"
 }
@@ -835,16 +859,38 @@ while ($true) {
     $port     = Get-EffectivePort
     $isAdm    = if (Test-IsAdmin) { "Evet" } else { "Hayir (Bazi adimlar icin Yonetici gerekir)" }
 
+    $nodeLabel = if ($nodeInfo.Found -and $nodeInfo.Local) {
+        "$($nodeInfo.Version) (Portable: $($script:InstallDir)\nodejs)"
+    } elseif ($nodeInfo.Found) {
+        "$($nodeInfo.Version) (Sistem - Portable nodejs\ yok)"
+    } else {
+        "KURULU DEGIL! ([1] veya [3] ile otomatik portable kurulur)"
+    }
+    $nodeColor = if ($nodeInfo.Found -and $nodeInfo.Local) { "Green" } elseif ($nodeInfo.Found) { "Yellow" } else { "Red" }
+
+    $gitLabel = if ($gitInfo.Found) { $gitInfo.Version } else { "KURULU DEGIL! ([1] veya [3] ile otomatik kurulur)" }
+    $gitColor = if ($gitInfo.Found) { "Green" } else { "Red" }
+
     Write-Title "WhatsApp API - Kurulum ve Yonetim Merkezi"
     Write-Host "  Kurulum Dizini : $($script:InstallDir) ($(if ($installed) { 'Kurulu' } else { 'Kurulu degil' }))" -ForegroundColor Gray
-    Write-Host "  Node.js        : $($nodeInfo.Version)" -ForegroundColor Gray
-    Write-Host "  Git            : $($gitInfo.Version)" -ForegroundColor Gray
+    Write-Host "  Node.js        : $nodeLabel" -ForegroundColor $nodeColor
+    Write-Host "  Git            : $gitLabel" -ForegroundColor $gitColor
     Write-Host "  Port           : $port" -ForegroundColor Gray
     Write-Host "  Yonetici Modu  : $isAdm" -ForegroundColor Gray
+
+    $missingList = @()
+    if (-not ($nodeInfo.Found -and $nodeInfo.Local)) { $missingList += "Portable Node.js (nodejs\)" }
+    if (-not $gitInfo.Found) { $missingList += "Git for Windows" }
+    if ($missingList.Count -gt 0) {
+        Write-Host ""
+        Write-Warn "Eksik gereksinimler: $($missingList -join ', ')"
+        Write-Host "      [1] Tam Kurulum veya [3] Sistem Gereksinimleri Kur secenegi eksik olanlari otomatik kurar." -ForegroundColor Yellow
+    }
+
     Write-Host ""
-    Write-Host "  [1] Tam Kurulum (Yeni PC: Node.js + Git + Repo + .env + Firewall + Servis)" -ForegroundColor Green
+    Write-Host "  [1] Tam Kurulum (Yeni PC: Portable Node.js + Git + Repo + .env + Firewall + Servis)" -ForegroundColor Green
     Write-Host "  [2] Guncelleme ve Bakim (Git Pull + Baileys + Log Temizligi + Restart)" -ForegroundColor Cyan
-    Write-Host "  [3] Sadece Sistem Gereksinimleri Kur (Node.js LTS + Git)" -ForegroundColor White
+    Write-Host "  [3] Sadece Sistem Gereksinimleri Kur (Portable nodejs\ + Git)" -ForegroundColor White
     Write-Host "  [4] Ayarlar (Kurulum Dizini Tasi/Degistir, Port, Token, Firewall)" -ForegroundColor White
     Write-Host "  [5] Windows Otomatik Baslangic & Haftalik Guncelleme Gorevlerini Kur" -ForegroundColor White
     Write-Host "  [6] Durum, Saglik Kontrolu ve Yonetim Panelini Ac" -ForegroundColor White

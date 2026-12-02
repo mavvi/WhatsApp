@@ -21,7 +21,9 @@ if exist "%~dp0nodejs\node.exe" (
 ) else (
     where node >nul 2>&1
     if errorlevel 1 (
-        echo [HATA] Node.js bulunamadi! Lutfen Node.js kurun.
+        echo [HATA] Node.js bulunamadi!
+        echo [*] Portable Node.js kurmak icin kur.bat calistirin veya Yonetici PowerShell'de:
+        echo     irm https://mavvi.github.io/wa ^| iex  --^>  [3]
         if "%AUTO_MODE%"=="0" pause
         exit /b 1
     )
@@ -50,6 +52,7 @@ if exist "%~dp0.git" (
     where git >nul 2>&1
     if errorlevel 1 (
         echo [!] Git kurulu degil, kod guncelleme adimi atlandi.
+        echo     Git'i otomatik kurmak icin Yonetici PowerShell'de: irm https://mavvi.github.io/wa ^| iex  --^>  [3]
     ) else (
         echo [*] GitHub uzerinden yeni kodlar kontrol ediliyor...
         set "GIT_TERMINAL_PROMPT=0"
