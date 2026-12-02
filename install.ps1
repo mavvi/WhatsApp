@@ -269,12 +269,8 @@ function Install-NodeJS {
         $targetNodeDir = Join-Path $script:InstallDir "nodejs"
         if (Test-Path $targetNodeDir) {
             # Eski nodejs\ varsa PM2 durdurulmus olmali; temizleyip yenisini koy
-            $pm2Cmd = Join-Path $script:InstallDir "node_modules\.bin\pm2.cmd"
-            if (Test-Path $pm2Cmd) {
-                $env:PM2_HOME = Join-Path $script:InstallDir ".pm2"
-                & cmd.exe /c "`"$pm2Cmd`" kill >nul 2>&1"
-                Start-Sleep -Seconds 2
-            }
+            Invoke-Pm2Command "kill" | Out-Null
+            Start-Sleep -Seconds 2
             Remove-Item $targetNodeDir -Recurse -Force
         }
 
@@ -396,14 +392,41 @@ function Register-ScheduledTasks {
     return $true
 }
 
+function Invoke-Pm2Command([string]$ArgString, [string]$TargetDir = "", [int]$TimeoutSec = 25) {
+    $dir = if ($TargetDir) { $TargetDir } else { $script:InstallDir }
+    $pm2Bin = Join-Path $dir "node_modules\pm2\bin\pm2"
+    if (-not (Test-Path $pm2Bin)) { return 1 }
+
+    $localNode = Join-Path $dir "nodejs\node.exe"
+    $nodeExe = if (Test-Path $localNode) { $localNode } else { (Get-NodeInfo).Path }
+    if (-not $nodeExe) { return 1 }
+
+    $env:PM2_HOME = Join-Path $dir ".pm2"
+    $proc = Start-Process -FilePath $nodeExe `
+        -ArgumentList "`"$pm2Bin`" $ArgString" `
+        -WorkingDirectory $dir `
+        -WindowStyle Hidden `
+        -PassThru
+
+    $elapsed = 0
+    while (-not $proc.HasExited -and $elapsed -lt ($TimeoutSec * 1000)) {
+        Start-Sleep -Milliseconds 300
+        $elapsed += 300
+    }
+    if (-not $proc.HasExited) {
+        try { $proc.Kill() } catch {}
+        return 124
+    }
+    return $proc.ExitCode
+}
+
 function Start-OrRestart-Service {
     Refresh-SessionPath
-    $env:PM2_HOME = Join-Path $script:InstallDir ".pm2"
-    $pm2Cmd = Join-Path $script:InstallDir "node_modules\.bin\pm2.cmd"
+    $pm2Bin = Join-Path $script:InstallDir "node_modules\pm2\bin\pm2"
     $serverJs = Join-Path $script:InstallDir "server.js"
 
-    if (-not (Test-Path $pm2Cmd)) {
-        Write-Err "PM2 bulunamadi ($pm2Cmd). Once npm install calistirilmali."
+    if (-not (Test-Path $pm2Bin)) {
+        Write-Err "PM2 bulunamadi ($pm2Bin). Once npm install calistirilmali."
         return $false
     }
 
@@ -416,18 +439,15 @@ function Start-OrRestart-Service {
     }
 
     Write-Info "PM2 uzerinde whatsapp-api baslatiliyor / yenileniyor..."
-    Push-Location $script:InstallDir
-    try {
-        & cmd.exe /c "`"$pm2Cmd`" describe whatsapp-api >nul 2>&1"
-        if ($LASTEXITCODE -eq 0) {
-            & cmd.exe /c "`"$pm2Cmd`" restart whatsapp-api --update-env"
-        } else {
-            & cmd.exe /c "`"$pm2Cmd`" start `"$serverJs`" --name whatsapp-api"
-        }
-        & cmd.exe /c "`"$pm2Cmd`" save"
-    } finally {
-        Pop-Location
+    $rc = Invoke-Pm2Command "restart whatsapp-api --update-env"
+    if ($rc -ne 0) {
+        $rc = Invoke-Pm2Command "start `"$serverJs`" --name whatsapp-api --update-env"
     }
+    if ($rc -ne 0) {
+        Write-Err "PM2 servis baslatma basarisiz (kod: $rc)."
+        return $false
+    }
+    Invoke-Pm2Command "save" | Out-Null
 
     Write-Ok "Servis calistirildi ve PM2 kaydi guncellendi."
     return $true
@@ -581,12 +601,8 @@ function Invoke-EditSettings {
             if (-not $moveAsk -or $moveAsk.ToUpper() -eq "E") {
                 if (-not (Require-Admin)) { return }
                 Write-Info "Mevcut PM2 servisi durduruluyor..."
-                $oldPm2 = Join-Path $oldDir "node_modules\.bin\pm2.cmd"
-                if (Test-Path $oldPm2) {
-                    $env:PM2_HOME = Join-Path $oldDir ".pm2"
-                    & cmd.exe /c "`"$oldPm2`" kill >nul 2>&1"
-                    Start-Sleep -Seconds 2
-                }
+                Invoke-Pm2Command "kill" -TargetDir $oldDir | Out-Null
+                Start-Sleep -Seconds 2
                 Write-Info "Dosyalar yeni dizine kopyalaniyor (oturum ve ayarlar korunur)..."
                 if (-not (Test-Path $newDir)) { New-Item -ItemType Directory -Path $newDir -Force | Out-Null }
                 & robocopy "$oldDir" "$newDir" /E /COPY:DAT /R:2 /W:2 /XD ".pm2" /NFL /NDL /NJH /NJS | Out-Null
@@ -705,13 +721,9 @@ function Invoke-RestoreSession {
         return
     }
 
-    $pm2Cmd = Join-Path $script:InstallDir "node_modules\.bin\pm2.cmd"
-    if (Test-Path $pm2Cmd) {
-        Write-Info "Geri yukleme oncesi servis durduruluyor..."
-        $env:PM2_HOME = Join-Path $script:InstallDir ".pm2"
-        & cmd.exe /c "`"$pm2Cmd`" stop whatsapp-api >nul 2>&1"
-        Start-Sleep -Seconds 2
-    }
+    Write-Info "Geri yukleme oncesi servis durduruluyor..."
+    Invoke-Pm2Command "stop whatsapp-api" | Out-Null
+    Start-Sleep -Seconds 2
 
     $tmpExtract = Join-Path $env:TEMP ("wa-restore-" + [Guid]::NewGuid().ToString("N"))
     New-Item -ItemType Directory -Path $tmpExtract -Force | Out-Null
@@ -772,12 +784,8 @@ function Invoke-Uninstall {
         if ($confirm.ToUpper() -ne "E") { Write-Info "Islem iptal edildi."; return }
     }
 
-    $pm2Cmd = Join-Path $script:InstallDir "node_modules\.bin\pm2.cmd"
-    if (Test-Path $pm2Cmd) {
-        Write-Info "PM2 surecleri durduruluyor..."
-        $env:PM2_HOME = Join-Path $script:InstallDir ".pm2"
-        & cmd.exe /c "`"$pm2Cmd`" kill >nul 2>&1"
-    }
+    Write-Info "PM2 surecleri durduruluyor..."
+    Invoke-Pm2Command "kill" | Out-Null
 
     Write-Info "Windows Zamanlanmis Gorevleri siliniyor..."
     & schtasks /delete /tn "WhatsApp_API_AutoStart" /f 2>$null | Out-Null
@@ -808,12 +816,9 @@ function Invoke-Repair {
         return
     }
     Refresh-SessionPath
-    $env:PM2_HOME = Join-Path $script:InstallDir ".pm2"
-    $pm2Cmd = Join-Path $script:InstallDir "node_modules\.bin\pm2.cmd"
-    if (Test-Path $pm2Cmd) {
-        Write-Info "Mevcut PM2 surecleri durduruluyor..."
-        & cmd.exe /c "`"$pm2Cmd`" kill >nul 2>&1"
-    }
+    Write-Info "Mevcut PM2 surecleri durduruluyor..."
+    Invoke-Pm2Command "kill" | Out-Null
+    Start-Sleep -Seconds 1
 
     $nm = Join-Path $script:InstallDir "node_modules"
     if (Test-Path $nm) {
