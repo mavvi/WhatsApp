@@ -45,7 +45,11 @@ goto END
 
 :START
 echo [*] WhatsApp sunucusu PM2 uzerinde baslatiliyor...
-call "%PM2_CMD%" start "%~dp0server.js" --name "whatsapp-api"
+if exist "%~dp0ecosystem.config.js" (
+    call "%PM2_CMD%" start "%~dp0ecosystem.config.js" --update-env
+) else (
+    call "%PM2_CMD%" start "%~dp0server.js" --name "whatsapp-api" --update-env
+)
 echo.
 echo [+] Islemler hafizaya kaydediliyor...
 call "%PM2_CMD%" save
@@ -58,7 +62,8 @@ goto END
 
 :RESTART
 echo [*] WhatsApp sunucusu yeniden baslatiliyor...
-call "%PM2_CMD%" restart "whatsapp-api"
+call "%PM2_CMD%" restart "whatsapp-api" --update-env
+if errorlevel 1 call "%PM2_CMD%" start "%~dp0ecosystem.config.js" --update-env
 goto END
 
 :STATUS

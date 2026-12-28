@@ -187,9 +187,13 @@ if "%NEEDS_RESTART%"=="1" (
     if !errorlevel! equ 0 (
         if exist "%PM2_CMD%" (
             echo [*] whatsapp-api servisi yeniden baslatiliyor...
-            call "%PM2_CMD%" restart "whatsapp-api" >nul 2>&1
+            call "%PM2_CMD%" restart "whatsapp-api" --update-env >nul 2>&1
             if !errorlevel! neq 0 (
-                call "%PM2_CMD%" start "%~dp0server.js" --name "whatsapp-api"
+                if exist "%~dp0ecosystem.config.js" (
+                    call "%PM2_CMD%" start "%~dp0ecosystem.config.js" --update-env
+                ) else (
+                    call "%PM2_CMD%" start "%~dp0server.js" --name "whatsapp-api" --update-env
+                )
                 call "%PM2_CMD%" save
             )
             echo [+] Guncelleme tamamlandi ve servis yeniden baslatildi.

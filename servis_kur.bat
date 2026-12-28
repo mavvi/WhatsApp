@@ -42,17 +42,29 @@ call "%~dp0node_modules\.bin\pm2.cmd" kill >nul 2>&1
 
 echo.
 echo [2/3] WhatsApp API Uygulamasi Izole PM2 Uzerinde Baslatiliyor...
-call "%~dp0node_modules\.bin\pm2.cmd" start "%~dp0server.js" --name "whatsapp-api"
+if exist "%~dp0ecosystem.config.js" (
+    call "%~dp0node_modules\.bin\pm2.cmd" start "%~dp0ecosystem.config.js" --update-env
+) else (
+    call "%~dp0node_modules\.bin\pm2.cmd" start "%~dp0server.js" --name "whatsapp-api" --update-env
+)
 call "%~dp0node_modules\.bin\pm2.cmd" save
 
 echo.
 echo [3/3] Windows Gorev Zamanlayicisina Otomatik Baslangic Komutu Ekleniyor...
-schtasks /create /tn "WhatsApp_API_AutoStart" /sc ONSTART /ru "SYSTEM" /tr "cmd.exe /c set PM2_HOME=%~dp0.pm2 && \"%~dp0otostart.bat\"" /f
+if not exist "%~dp0install.ps1" (
+    echo [HATA] install.ps1 bulunamadi. Gorev kaydi yapilamadi.
+    pause
+    exit /b 1
+)
+set "WA_DIR=%~dp0"
+set "WA_ACTION=schedule"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0install.ps1"
 
 echo.
 echo ===================================================
 echo   ISLEM TAMAMLANDI!
 echo   Gorev izole edilerek basariyla olusturuldu.
+echo   (Sistem acilisi + her 5 dakikada bekci kontrolu)
 echo ===================================================
 echo.
 pause

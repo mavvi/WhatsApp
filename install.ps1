@@ -131,6 +131,8 @@ function Write-EnvFile($dir, $port, $repo, $token) {
     $tgToken  = if ($existing.ContainsKey("TELEGRAM_BOT_TOKEN")) { $existing["TELEGRAM_BOT_TOKEN"] } else { "" }
     $tgChat   = if ($existing.ContainsKey("TELEGRAM_CHAT_ID")) { $existing["TELEGRAM_CHAT_ID"] } else { "" }
     $cooldown = if ($existing.ContainsKey("ALERT_COOLDOWN_MINUTES") -and $existing["ALERT_COOLDOWN_MINUTES"]) { $existing["ALERT_COOLDOWN_MINUTES"] } else { "15" }
+    $country  = if ($existing.ContainsKey("DEFAULT_COUNTRY_CODE") -and $existing["DEFAULT_COUNTRY_CODE"]) { $existing["DEFAULT_COUNTRY_CODE"] } else { "90" }
+    $maxMb    = if ($existing.ContainsKey("UPLOAD_MAX_MB") -and $existing["UPLOAD_MAX_MB"]) { $existing["UPLOAD_MAX_MB"] } else { "100" }
 
     $content = @(
         "# Makineye ozel ayarlar (bu dosya Git'e gonderilmez)"
@@ -140,6 +142,10 @@ function Write-EnvFile($dir, $port, $repo, $token) {
         "# Otomatik Git guncellemesi (guncelle.bat) icin sadece okuma yetkili GitHub token"
         "GITHUB_REPO=$repo"
         "GITHUB_TOKEN=$token"
+        ""
+        "# Telefon bicimi ve medya boyut siniri"
+        "DEFAULT_COUNTRY_CODE=$country"
+        "UPLOAD_MAX_MB=$maxMb"
         ""
         "# Istege bagli oturum dusme/kopma bildirimleri (bos birakilirsa kapali)"
         "ALERT_WEBHOOK_URL=$webhook"
@@ -375,14 +381,85 @@ function Ensure-FirewallRule($port) {
 function Register-ScheduledTasks {
     if (-not (Require-Admin)) { return $false }
 
-    $pm2Home = Join-Path $script:InstallDir ".pm2"
-    $autoStartBat = Join-Path $script:InstallDir "otostart.bat"
-    $updateBat    = Join-Path $script:InstallDir "guncelle.bat"
+    $dir = $script:InstallDir
+    $autoScript = Join-Path $dir "autostart.ps1"
+    $updateBat    = Join-Path $dir "guncelle.bat"
+    $psExe = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
+
+    if (-not (Test-Path $autoScript)) {
+        Write-Warn "autostart.ps1 bulunamadi ($autoScript). Once [2] Guncelleme yapin."
+        return $false
+    }
 
     Write-Info "Otomatik baslangic gorevi kaydediliyor (WhatsApp_API_AutoStart)..."
-    & schtasks /create /tn "WhatsApp_API_AutoStart" /sc ONSTART /ru "SYSTEM" /tr "cmd.exe /c set PM2_HOME=$pm2Home && `"$autoStartBat`"" /f | Out-Null
-    if ($LASTEXITCODE -eq 0) { Write-Ok "WhatsApp_API_AutoStart olusturuldu (Sistem acilisinda)." }
-    else { Write-Warn "WhatsApp_API_AutoStart olusturulamadi." }
+    # XML ile kayit: bosluk/ozel karakterli yollar ve uzun komutlar sorun cikarmaz.
+    # Tetikleyici: sistem acilisi + her 5 dakikada bekci (servis saglikliysa islem yapmaz).
+    $psArgs = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$autoScript`""
+    $xmlEsc = { param($s) [System.Security.SecurityElement]::Escape([string]$s) }
+    $xml = @"
+<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>WhatsApp API sunucusunu acilista baslatir ve 5 dakikada bir kontrol eder.</Description>
+  </RegistrationInfo>
+  <Triggers>
+    <BootTrigger>
+      <Enabled>true</Enabled>
+      <Repetition>
+        <Interval>PT5M</Interval>
+        <StopAtDurationEnd>false</StopAtDurationEnd>
+      </Repetition>
+    </BootTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <UserId>S-1-5-18</UserId>
+      <RunLevel>HighestAvailable</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+    <IdleSettings>
+      <StopOnIdleEnd>false</StopOnIdleEnd>
+      <RestartOnIdle>false</RestartOnIdle>
+    </IdleSettings>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Hidden>false</Hidden>
+    <RunOnlyIfIdle>false</RunOnlyIfIdle>
+    <WakeToRun>false</WakeToRun>
+    <ExecutionTimeLimit>PT10M</ExecutionTimeLimit>
+    <Priority>7</Priority>
+    <RestartOnFailure>
+      <Interval>PT1M</Interval>
+      <Count>3</Count>
+    </RestartOnFailure>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>$(& $xmlEsc $psExe)</Command>
+      <Arguments>$(& $xmlEsc $psArgs)</Arguments>
+      <WorkingDirectory>$(& $xmlEsc $dir)</WorkingDirectory>
+    </Exec>
+  </Actions>
+</Task>
+"@
+    $xmlPath = Join-Path $env:TEMP ("wa-autostart-task-" + [Guid]::NewGuid().ToString("N") + ".xml")
+    try {
+        Set-Content -Path $xmlPath -Value $xml -Encoding Unicode
+        & schtasks /Create /TN "WhatsApp_API_AutoStart" /XML $xmlPath /F | Out-Null
+        if ($LASTEXITCODE -eq 0) { Write-Ok "WhatsApp_API_AutoStart olusturuldu (Sistem acilisinda + 5 dk bekci)." }
+        else { Write-Warn "WhatsApp_API_AutoStart olusturulamadi (kod: $LASTEXITCODE)." }
+    } catch {
+        Write-Warn "WhatsApp_API_AutoStart olusturulamadi: $($_.Exception.Message)"
+    } finally {
+        Remove-Item -Path $xmlPath -Force -ErrorAction SilentlyContinue
+    }
 
     Write-Info "Haftalik otomatik guncelleme gorevi kaydediliyor (WhatsApp_API_AutoUpdate)..."
     & schtasks /create /tn "WhatsApp_API_AutoUpdate" /sc WEEKLY /d SUN /st 04:00 /ru "SYSTEM" /tr "cmd.exe /c `"$updateBat`" --auto" /f | Out-Null
@@ -439,9 +516,14 @@ function Start-OrRestart-Service {
     }
 
     Write-Info "PM2 uzerinde whatsapp-api baslatiliyor / yenileniyor..."
+    $ecosystem = Join-Path $script:InstallDir "ecosystem.config.js"
     $rc = Invoke-Pm2Command "restart whatsapp-api --update-env"
     if ($rc -ne 0) {
-        $rc = Invoke-Pm2Command "start `"$serverJs`" --name whatsapp-api --update-env"
+        if (Test-Path $ecosystem) {
+            $rc = Invoke-Pm2Command "start `"$ecosystem`" --update-env"
+        } else {
+            $rc = Invoke-Pm2Command "start `"$serverJs`" --name whatsapp-api --update-env"
+        }
     }
     if ($rc -ne 0) {
         Write-Err "PM2 servis baslatma basarisiz (kod: $rc)."
