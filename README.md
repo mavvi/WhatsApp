@@ -8,7 +8,7 @@ Metin ve medya gönderimi, web yönetim paneli, canlı WhatsApp Web sürüm taki
 - Modern web yönetim paneli: bağlı hesap bilgisi, WA sürüm & çalışma süresi, canlı sürüm kontrolü, son gönderimler tablosu, log temizleme/indirme ve SSE akışı
 - İsteğe bağlı oturum düşme / uzun kopma bildirimi (`.env` üzerinden Webhook veya Telegram Bot — boş bırakılırsa tamamen kapalı)
 - Anti-Ban kuyruğu (Bottleneck + rastgele bekleme) ve sahipsiz yükleme dosyalarının otomatik temizliği
-- İzole PM2 servis yönetimi (`.pm2/`), Windows otomatik başlangıç ve haftalık otomatik güncelleme
+- İzole PM2 servis yönetimi (`.pm2/`, `ecosystem.config.js`), Windows otomatik başlangıç (açılış + 5 dakikalık bekçi) ve haftalık otomatik güncelleme
 - Tek komutluk PowerShell kurulum, dizin taşıma, oturum yedekleme/geri yükleme (`.zip`) ve kaldırma merkezi (`irm https://mavvi.github.io/wa | iex`)
 - GitHub Actions CI ile otomatik sözdizimi ve gizli bilgi taraması
 
@@ -33,7 +33,7 @@ Açılan menüden `[1] Tam Kurulum` seçildiğinde otomatik olarak:
 - Çalışma klasöründe `nodejs\` yoksa bildirir ve resmi `nodejs.org` üzerinden son **Node.js LTS taşınabilir (portable) ZIP** paketini doğrudan `<KurulumDizini>\nodejs\` içine izole olarak kurar.
 - `npm install` ile bağımlılıkları kurar.
 - Seçilen port için **Windows Güvenlik Duvarı (Firewall)** kuralını ekler.
-- PM2 servisini başlatır, **otomatik başlangıç** (`WhatsApp_API_AutoStart`) ve **haftalık otomatik güncelleme** (`WhatsApp_API_AutoUpdate`) görevlerini tanımlar.
+- PM2 servisini `ecosystem.config.js` ile başlatır, **otomatik başlangıç** (`WhatsApp_API_AutoStart`: açılış + 5 dakikalık bekçi) ve **haftalık otomatik güncelleme** (`WhatsApp_API_AutoUpdate`) görevlerini tanımlar.
 - `/health` sağlık kontrolü yapıp yerel + LAN adresini gösterir.
 
 **Tamamen katılımsız (menüsüz) kurulum / güncelleme:**
@@ -70,7 +70,13 @@ $env:WA_ACTION="update"; irm https://mavvi.github.io/wa | iex
 - **Yerel değişiklik çakışması varsa:** `guncelle.bat --force` (yerel kod değişikliklerini `origin/main` ile eşitler; `baileys_auth_info/`, `.pm2/`, `.env` ve `nodejs/` korunur).
 - **Haftalık otomatik güncelleme:** Yönetici yetkisiyle `guncelle.bat --schedule` çalıştırın (Her Pazar `04:00`'te `WhatsApp_API_AutoUpdate` görevi otomatik çalışır).
 
-### Servis Komutları (`servis.bat`)
+### Açılış Hızı ve Sağlamlık
+* Açılış görevi artık `autostart.ps1` dosyasını çalıştırır. Bu betik servisin sağlığını kontrol eder, gerekirse PM2'yi `ecosystem.config.js` ile başlatır ve adımları zaman damgasıyla `.pm2\autostart.log` dosyasına yazar.
+* Görev hem sistem açılışında hem de her 5 dakikada bir çalışır. Servis zaten sağlıklıysa hiçbir şey yapmaz; kapalıysa otomatik başlatır.
+* Sunucu, ağ hazır olmasa bile WhatsApp sürüm bilgisini en fazla birkaç saniye içinde çözer ve önbellekteki sürümle hemen bağlanmayı dener. Böylece açılışta uzun bekleme olmaz.
+* Medya yükleme boyutu `UPLOAD_MAX_MB` ile sınırlıdır. Yeni kurulumlarda `npm install`, npm 12'de git bağımlılığı engelini aşmak için `.npmrc` dosyasını (`allow-git=all`) otomatik kullanır.
+
+### Servis Komutları ( `servis.bat` )
 ```bat
 servis.bat start
 servis.bat stop
@@ -91,6 +97,11 @@ INSTALL_DIR=C:\whatsapp
 PORT=3000
 GITHUB_REPO=https://github.com/mavvi/WhatsApp.git
 GITHUB_TOKEN=BURAYA_TOKEN_YAZIN
+
+# Telefon bicimi (varsayilan ulke kodu: 90; + ile baslayan numaralar uluslararasi kabul edilir)
+DEFAULT_COUNTRY_CODE=90
+# Maksimum medya dosya boyutu (MB)
+UPLOAD_MAX_MB=100
 
 # Istege bagli oturum dusme/kopma bildirimleri (bos birakilirsa kapali):
 ALERT_WEBHOOK_URL=
