@@ -49,6 +49,22 @@ const DEFAULT_COUNTRY_CODE = (process.env.DEFAULT_COUNTRY_CODE || '90').replace(
 const UPLOAD_MAX_MB = Number(process.env.UPLOAD_MAX_MB) > 0 ? Number(process.env.UPLOAD_MAX_MB) : 100;
 const VERSION_FETCH_TIMEOUT_MS = 4000;
 
+// Anti-ban gonderim ayarlari (.env uzerinden degistirilebilir)
+function readNumberEnv(name, fallback, min = 0) {
+    const raw = process.env[name];
+    if (raw === undefined || String(raw).trim() === '') return fallback;
+    const value = Number(raw);
+    if (!Number.isFinite(value) || value < min) return fallback;
+    return value;
+}
+const SEND_MIN_INTERVAL_MS = Math.round(readNumberEnv('SEND_MIN_INTERVAL_SEC', 5, 1) * 1000);
+const SEND_DELAY_MIN_MS = Math.round(readNumberEnv('SEND_DELAY_MIN_SEC', 10, 1) * 1000);
+const SEND_DELAY_MAX_MS = Math.max(SEND_DELAY_MIN_MS, Math.round(readNumberEnv('SEND_DELAY_MAX_SEC', 20, 1) * 1000));
+const DAILY_SEND_LIMIT = Math.floor(readNumberEnv('DAILY_SEND_LIMIT', 100, 0)); // 0 = sinirsiz
+const PAUSE_AFTER_FAILURES = Math.floor(readNumberEnv('PAUSE_AFTER_FAILURES', 3, 0)); // 0 = kapali
+const PAUSE_DURATION_MS = Math.round(readNumberEnv('PAUSE_MINUTES', 30, 1) * 60 * 1000);
+const INTERNET_CHECK_TIMEOUT_MS = 4000;
+
 let BAILEYS_PKG_VERSION = 'bilinmiyor';
 try {
     BAILEYS_PKG_VERSION = require('@whiskeysockets/baileys/package.json').version;
@@ -69,21 +85,61 @@ app.use(express.static(path.join(__dirname, 'public'))); // Frontend dosyaları 
 // --- 3. ANTI-BAN, KUYRUK YÖNETİMİ VE DURUM ---
 const limiter = new Bottleneck({
     maxConcurrent: 1,
-    minTime: 5000 // Teknik alt sınır
+    minTime: SEND_MIN_INTERVAL_MS // Teknik alt sınır
 });
-const getRandomDelay = () => Math.floor(Math.random() * (20000 - 10000 + 1) + 10000);
+const getRandomDelay = () => Math.floor(Math.random() * (SEND_DELAY_MAX_MS - SEND_DELAY_MIN_MS + 1) + SEND_DELAY_MIN_MS);
 
 let sock = null;
 let reconnectTimer = null;
 let reconnectAttempts = 0;
+let internetRetryCount = 0;
 let isConnected = false;
 let qrCodeData = '';
 let currentWaVersion = null;
 let connectedUser = null;
 let sentCount = 0;
 let failedCount = 0;
+let consecutiveFailures = 0;
+let pauseUntil = 0;
+let dailyUsage = { date: '', accepted: 0, sent: 0, failed: 0 };
 let lastDisconnectAlertAt = 0;
 let messageSeq = 0;
+
+function getLocalDateKey(date = new Date()) {
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+
+function getDailyUsage() {
+    const today = getLocalDateKey();
+    if (dailyUsage.date !== today) {
+        dailyUsage = { date: today, accepted: 0, sent: 0, failed: 0 };
+    }
+    return dailyUsage;
+}
+
+function getPauseRemainingMs() {
+    return Math.max(0, pauseUntil - Date.now());
+}
+
+function tryReserveDailyQuota() {
+    const usage = getDailyUsage();
+    if (DAILY_SEND_LIMIT > 0 && usage.accepted >= DAILY_SEND_LIMIT) return false;
+    usage.accepted++;
+    return true;
+}
+
+function triggerSendPause(reason) {
+    pauseUntil = Date.now() + PAUSE_DURATION_MS;
+    consecutiveFailures = 0;
+    const minutes = Math.max(1, Math.round(PAUSE_DURATION_MS / 60000));
+    appLog(`>> Güvenlik duraklaması: art arda hatalar nedeniyle gönderim ${minutes} dk duraklatıldı (${reason}).`);
+    sendAlert(
+        'send_paused',
+        'Gonderim Gecici Olarak Duraklatildi',
+        `Ardisik hatalar nedeniyle ${minutes} dakika duraklatildi (${reason}).`
+    ).catch(() => {});
+    sendEvent('status', getStatusPayload());
+}
 
 const MAX_RECENT_MESSAGES = 20;
 const MAX_RECENT_LOGS = 80;
@@ -465,15 +521,66 @@ async function cleanupOldUploads() {
 cleanupOldUploads();
 setInterval(cleanupOldUploads, UPLOAD_MAX_AGE_MS).unref();
 
-async function waitForConnection(maxWaitMs = 15000) {
-    const start = Date.now();
-    while ((!isConnected || !sock) && (Date.now() - start) < maxWaitMs) {
+// Internet ve WhatsApp erisimi var mi? (Kisa zaman asimli on kontrol)
+function checkInternet(timeoutMs = INTERNET_CHECK_TIMEOUT_MS) {
+    return new Promise((resolve) => {
+        let done = false;
+        const finish = (ok) => {
+            if (!done) {
+                done = true;
+                resolve(ok);
+            }
+        };
+        let req;
+        try {
+            req = https.get(
+                'https://web.whatsapp.com/sw.js',
+                { timeout: timeoutMs, headers: { 'User-Agent': 'WhatsApp-API-Server' } },
+                (res) => {
+                    res.resume();
+                    finish(true);
+                }
+            );
+            req.on('timeout', () => { req.destroy(); finish(false); });
+            req.on('error', () => finish(false));
+        } catch (e) {
+            return finish(false);
+        }
+        setTimeout(() => {
+            try { req.destroy(); } catch (e) {}
+            finish(false);
+        }, timeoutMs + 500).unref();
+    });
+}
+
+// Bağlantı yokken kuyruktaki mesajı silmeden, bağlantı gelene kadar beklet
+async function waitForConnectedWhileSending() {
+    let lastLogAt = 0;
+    while (!isConnected || !sock) {
+        if (Date.now() - lastLogAt > 30000) {
+            lastLogAt = Date.now();
+            appLog('>> WhatsApp bağlı değil; gönderim bağlantı gelene kadar bekletiliyor...');
+        }
         await wait(1000);
     }
-    return isConnected && !!sock;
+    return true;
+}
+
+async function waitWhilePaused() {
+    let lastLogAt = 0;
+    while (getPauseRemainingMs() > 0) {
+        if (Date.now() - lastLogAt > 30000) {
+            lastLogAt = Date.now();
+            const remainingSec = Math.ceil(getPauseRemainingMs() / 1000);
+            appLog(`>> Gönderim güvenlik duraklamasında; ${remainingSec}s sonra devam edecek...`);
+        }
+        await wait(Math.min(1000, Math.max(200, getPauseRemainingMs())));
+    }
 }
 
 function getStatusPayload() {
+    const usage = getDailyUsage();
+    const pauseMs = getPauseRemainingMs();
     return {
         state: isConnected ? 'Bağlı' : (qrCodeData ? 'QR Bekleniyor' : 'Bağlanıyor'),
         connected: isConnected,
@@ -487,7 +594,14 @@ function getStatusPayload() {
         hostname: HOSTNAME,
         port: PORT,
         uptimeSeconds: Math.floor(process.uptime()),
-        alertsEnabled: ALERTS_ENABLED
+        alertsEnabled: ALERTS_ENABLED,
+        dailyLimit: DAILY_SEND_LIMIT,
+        dailyRemaining: DAILY_SEND_LIMIT > 0 ? Math.max(0, DAILY_SEND_LIMIT - usage.accepted) : null,
+        sentToday: usage.sent,
+        failedToday: usage.failed,
+        paused: pauseMs > 0,
+        pauseRemainingSeconds: Math.ceil(pauseMs / 1000),
+        sendDelayRangeSec: [Math.round(SEND_DELAY_MIN_MS / 1000), Math.round(SEND_DELAY_MAX_MS / 1000)]
     };
 }
 
@@ -516,6 +630,17 @@ async function connectToWhatsApp() {
     }
 
     try {
+        const online = await checkInternet();
+        if (!online) {
+            internetRetryCount++;
+            if (internetRetryCount === 1 || internetRetryCount % 6 === 0) {
+                appLog(`>> İnternet bağlantısı yok; 10 sn sonra tekrar denenecek (deneme ${internetRetryCount}).`);
+            }
+            scheduleReconnect(10000);
+            return;
+        }
+        internetRetryCount = 0;
+
         if (!fs.existsSync(AUTH_DIR)) fs.mkdirSync(AUTH_DIR, { recursive: true });
         const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
         const version = await getWhatsAppVersion();
@@ -770,6 +895,12 @@ app.post('/send-message', (req, res) => {
     if (!phone || !message) return res.status(400).json({ error: 'Telefon ve mesaj zorunludur' });
     const targetJid = formatJID(phone);
     if (!targetJid) return res.status(400).json({ error: 'Geçersiz telefon numarası' });
+    if (!tryReserveDailyQuota()) {
+        return res.status(429).json({
+            success: false,
+            error: `Günlük gönderim limiti doldu (${DAILY_SEND_LIMIT} mesaj). Yarın tekrar deneyin veya .env içindeki DAILY_SEND_LIMIT değerini artırın.`
+        });
+    }
 
     const msgId = ++messageSeq;
     const msgText = String(message);
@@ -787,23 +918,31 @@ app.post('/send-message', (req, res) => {
 
     limiter.schedule(async () => {
         try {
+            await waitWhilePaused();
+            await waitForConnectedWhileSending();
             const waitTime = getRandomDelay();
             appLog(`>> Bekleniyor: ${waitTime / 1000}s | Hedef: ${phone}`);
             await wait(waitTime);
-            const ready = await waitForConnection(15000);
-            if (!ready) {
-                throw new Error('WhatsApp bağlantısı gönderim sırasında kapalıydı');
-            }
+            await waitWhilePaused();
+            await waitForConnectedWhileSending();
             await sock.sendMessage(targetJid, { text: msgText });
             sentCount++;
+            consecutiveFailures = 0;
+            getDailyUsage().sent++;
             updateMessage(msgId, { status: 'sent', finishedAt: new Date().toISOString() });
             appLog(`>> Metin iletildi: ${phone}`);
             sendEvent('status', getStatusPayload());
         } catch (error) {
             failedCount++;
+            getDailyUsage().failed++;
+            consecutiveFailures++;
             updateMessage(msgId, { status: 'failed', error: error.message, finishedAt: new Date().toISOString() });
             appError(`>> Metin hatası: ${error.message}`);
-            sendEvent('status', getStatusPayload());
+            if (PAUSE_AFTER_FAILURES > 0 && consecutiveFailures >= PAUSE_AFTER_FAILURES) {
+                triggerSendPause(error.message);
+            } else {
+                sendEvent('status', getStatusPayload());
+            }
         }
     });
 });
@@ -812,6 +951,12 @@ app.post('/send-media', (req, res) => {
     // Bağlı değilse dosyayı diske yazmadan erken reddet
     if (!isConnected) {
         return res.status(503).json({ success: false, error: 'WhatsApp bağlı değil' });
+    }
+    if (DAILY_SEND_LIMIT > 0 && getDailyUsage().accepted >= DAILY_SEND_LIMIT) {
+        return res.status(429).json({
+            success: false,
+            error: `Günlük gönderim limiti doldu (${DAILY_SEND_LIMIT} mesaj). Yarın tekrar deneyin veya .env içindeki DAILY_SEND_LIMIT değerini artırın.`
+        });
     }
     upload(req, res, async (err) => {
         const filePath = req.file?.path;
@@ -844,6 +989,13 @@ app.post('/send-media', (req, res) => {
             removeFile();
             return res.status(400).json({ success: false, error: 'Geçersiz telefon numarası' });
         }
+        if (!tryReserveDailyQuota()) {
+            removeFile();
+            return res.status(429).json({
+                success: false,
+                error: `Günlük gönderim limiti doldu (${DAILY_SEND_LIMIT} mesaj). Yarın tekrar deneyin veya .env içindeki DAILY_SEND_LIMIT değerini artırın.`
+            });
+        }
 
         const ext = path.extname(filePath).toLowerCase();
         const mimeType = req.file.mimetype || 'application/octet-stream';
@@ -866,14 +1018,13 @@ app.post('/send-media', (req, res) => {
 
         limiter.schedule(async () => {
             try {
+                await waitWhilePaused();
+                await waitForConnectedWhileSending();
                 const waitTime = getRandomDelay();
                 appLog(`>> Bekleniyor: ${waitTime / 1000}s | Hedef: ${phone}`);
                 await wait(waitTime);
-
-                const ready = await waitForConnection(15000);
-                if (!ready) {
-                    throw new Error('WhatsApp bağlantısı gönderim sırasında kapalıydı');
-                }
+                await waitWhilePaused();
+                await waitForConnectedWhileSending();
 
                 const buffer = await fs.promises.readFile(filePath);
                 let messageOptions = {};
@@ -907,15 +1058,23 @@ app.post('/send-media', (req, res) => {
 
                 await sock.sendMessage(targetJid, messageOptions);
                 sentCount++;
+                consecutiveFailures = 0;
+                getDailyUsage().sent++;
                 updateMessage(msgId, { status: 'sent', finishedAt: new Date().toISOString() });
                 appLog(`>> Gönderim tamamlandı.`);
                 sendEvent('status', getStatusPayload());
 
             } catch (error) {
                 failedCount++;
+                getDailyUsage().failed++;
+                consecutiveFailures++;
                 updateMessage(msgId, { status: 'failed', error: error.message, finishedAt: new Date().toISOString() });
                 appError(`>> Medya Hatası: ${error.message}`);
-                sendEvent('status', getStatusPayload());
+                if (PAUSE_AFTER_FAILURES > 0 && consecutiveFailures >= PAUSE_AFTER_FAILURES) {
+                    triggerSendPause(error.message);
+                } else {
+                    sendEvent('status', getStatusPayload());
+                }
             } finally {
                 removeFile();
             }

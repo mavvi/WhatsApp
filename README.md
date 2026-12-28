@@ -103,6 +103,14 @@ DEFAULT_COUNTRY_CODE=90
 # Maksimum medya dosya boyutu (MB)
 UPLOAD_MAX_MB=100
 
+# Anti-ban gonderim ayarlari
+SEND_MIN_INTERVAL_SEC=5     # Mesajlar arasi teknik alt sinir (saniye)
+SEND_DELAY_MIN_SEC=10       # Rastgele bekleme alt siniri (saniye)
+SEND_DELAY_MAX_SEC=20       # Rastgele bekleme ust siniri (saniye)
+DAILY_SEND_LIMIT=100        # Gunluk toplam gonderim limiti (0 = sinirsiz)
+PAUSE_AFTER_FAILURES=3      # Art arda hata olursa duraklatma esigi (0 = kapali)
+PAUSE_MINUTES=30            # Duraklatma suresi (dakika)
+
 # Istege bagli oturum dusme/kopma bildirimleri (bos birakilirsa kapali):
 ALERT_WEBHOOK_URL=
 TELEGRAM_BOT_TOKEN=
@@ -111,6 +119,14 @@ ALERT_COOLDOWN_MINUTES=15
 ```
 
 `GITHUB_TOKEN` tanımlı olduğunda `guncelle.bat` hem manuel çalışmada hem de Windows Görev Zamanlayıcı (`SYSTEM`) altında şifre sormadan GitHub'dan güncel kodları çeker. Bildirim alanları tamamen isteğe bağlıdır; boş bırakıldığında bildirim mekanizması devre dışıdır.
+
+### Anti-ban davranışı
+- Mesajlar aynı anda tek tek gönderilir. İki mesaj arasında `SEND_DELAY_MIN_SEC` ile `SEND_DELAY_MAX_SEC` arasında rastgele süre beklenir; ayrıca `SEND_MIN_INTERVAL_SEC` alt sınırı uygulanır.
+- Günlük gönderim `DAILY_SEND_LIMIT` sayısına ulaşınca yeni mesajlar `429` ile reddedilir. Sayaç gece yarısı sıfırlanır.
+- Art arda `PAUSE_AFTER_FAILURES` mesaj hata verirse kuyruk `PAUSE_MINUTES` boyunca duraklatılır; yeni mesajlar kaybolmaz, sırası gelince gönderilir. Bildirim ayarlıysa uyarı da gider.
+- WhatsApp bağlantısı yokken kuyruktaki mesajlar silinmez; bağlantı gelene kadar bekletilir.
+- Servis açılışta önce internet ve WhatsApp erişimini kısa bir zaman aşımıyla kontrol eder. Erişim yoksa 10 saniyede bir tekrar dener ve hazır olunca bağlanır.
+- `/status` yanıtı `dailyLimit`, `dailyRemaining`, `sentToday`, `failedToday`, `paused`, `pauseRemainingSeconds` alanlarını içerir.
 
 ---
 
