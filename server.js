@@ -45,6 +45,9 @@ const TELEGRAM_BOT_TOKEN = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
 const TELEGRAM_CHAT_ID = (process.env.TELEGRAM_CHAT_ID || '').trim();
 const ALERT_COOLDOWN_MS = (Number(process.env.ALERT_COOLDOWN_MINUTES) || 15) * 60 * 1000;
 const ALERTS_ENABLED = Boolean(ALERT_WEBHOOK_URL || (TELEGRAM_BOT_TOKEN && TELEGRAM_CHAT_ID));
+const DEFAULT_COUNTRY_CODE = (process.env.DEFAULT_COUNTRY_CODE || '90').replace(/[^0-9]/g, '') || '90';
+const UPLOAD_MAX_MB = Number(process.env.UPLOAD_MAX_MB) > 0 ? Number(process.env.UPLOAD_MAX_MB) : 100;
+const VERSION_FETCH_TIMEOUT_MS = 4000;
 
 let BAILEYS_PKG_VERSION = 'bilinmiyor';
 try {
@@ -247,9 +250,20 @@ const slugify = (text) => {
 };
 
 const formatJID = (phone) => {
-    let clean = phone.toString().replace(/[^0-9]/g, '');
-    if (clean.startsWith('0')) clean = clean.substring(1);
-    if (!clean.startsWith('90')) clean = '90' + clean;
+    const raw = String(phone ?? '').trim();
+    if (!raw) return '';
+    // Grup / zaten JID formatinda gelirse oldugu gibi birak
+    if (raw.includes('@')) return raw;
+    const hasPlus = raw.startsWith('+');
+    let clean = raw.replace(/[^0-9]/g, '');
+    // Uluslararasi format: +90..., 0090... => ulke kodu zaten var, tekrar ekleme
+    const isInternational = hasPlus || clean.startsWith('00');
+    if (clean.startsWith('00')) clean = clean.substring(2);
+    if (!isInternational) {
+        if (clean.startsWith('0')) clean = clean.substring(1);
+        if (!clean.startsWith(DEFAULT_COUNTRY_CODE)) clean = DEFAULT_COUNTRY_CODE + clean;
+    }
+    if (clean.length < 7) return '';
     return clean + "@s.whatsapp.net";
 };
 
@@ -299,6 +313,7 @@ function fetchWaWebVersionDirect(timeoutMs = 10000) {
                 let body = '';
                 res.setEncoding('utf8');
                 res.on('data', (chunk) => { body += chunk; });
+                res.on('error', reject);
                 res.on('end', () => {
                     const match = body.match(/\\?"client_revision\\?":\s*(\d+)/);
                     if (!match || !match[1]) {
@@ -316,6 +331,17 @@ function fetchWaWebVersionDirect(timeoutMs = 10000) {
             req.destroy(new Error('Zaman asimi'));
         });
         req.on('error', reject);
+    });
+}
+
+// Bir Promise'e kesin ust sinir koyar (Baileys fetch fonksiyonlarinda zaman asimi yok)
+function withTimeout(promise, ms, label = 'Zaman asimi') {
+    let timer = null;
+    const timeout = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(label)), ms);
+    });
+    return Promise.race([promise, timeout]).finally(() => {
+        if (timer) clearTimeout(timer);
     });
 }
 
@@ -351,19 +377,23 @@ function fetchLatestBaileysNpmVersion(timeoutMs = 8000) {
 }
 
 async function getWhatsAppVersion() {
-    // 1. Doğrudan web.whatsapp.com/sw.js üzerinden canlı sürüm (tüm Baileys sürümlerinden bağımsız)
+    // 1. Doğrudan web.whatsapp.com/sw.js üzerinden canlı sürüm (kısa zaman aşımlı)
     try {
-        const directVersion = await fetchWaWebVersionDirect();
+        const directVersion = await fetchWaWebVersionDirect(VERSION_FETCH_TIMEOUT_MS);
         if (isValidVersionTuple(directVersion)) {
             writeCachedWaVersion(directVersion);
             return directVersion;
         }
     } catch (e) {}
 
-    // 2. Baileys yerleşik fetchLatestWaWebVersion (mevcutsa)
+    // 2. Baileys yerleşik fetchLatestWaWebVersion (mutlaka zaman aşımlı)
     if (typeof fetchLatestWaWebVersion === 'function') {
         try {
-            const waWeb = await fetchLatestWaWebVersion();
+            const waWeb = await withTimeout(
+                fetchLatestWaWebVersion(),
+                VERSION_FETCH_TIMEOUT_MS,
+                'WA surum zaman asimi'
+            );
             if (waWeb?.isLatest && isValidVersionTuple(waWeb.version)) {
                 writeCachedWaVersion(waWeb.version);
                 return waWeb.version;
@@ -371,16 +401,21 @@ async function getWhatsAppVersion() {
         } catch (e) {}
     }
 
-    // 3. Yerel önbellekteki son çalışan canlı sürüm
+    // 3. Yerel önbellekteki son çalışan canlı sürüm (ağ yoksa anında devam)
     const cached = readCachedWaVersion();
     if (cached) {
+        refreshVersionCacheSilently();
         return cached;
     }
 
-    // 4. Baileys GitHub sürümü (mevcutsa)
+    // 4. Baileys GitHub sürümü (mutlaka zaman aşımlı)
     if (typeof fetchLatestBaileysVersion === 'function') {
         try {
-            const baileysVer = await fetchLatestBaileysVersion();
+            const baileysVer = await withTimeout(
+                fetchLatestBaileysVersion(),
+                VERSION_FETCH_TIMEOUT_MS,
+                'Baileys surum zaman asimi'
+            );
             if (isValidVersionTuple(baileysVer?.version)) {
                 return baileysVer.version;
             }
@@ -591,7 +626,13 @@ const storage = multer.diskStorage({
         cb(null, Date.now() + '-' + slugify(file.originalname));
     }
 });
-const upload = multer({ storage }).single('file');
+const upload = multer({
+    storage,
+    limits: {
+        fileSize: UPLOAD_MAX_MB * 1024 * 1024,
+        files: 1
+    }
+}).single('file');
 
 // --- 8. API ENDPOINTS ---
 
@@ -727,6 +768,8 @@ app.post('/send-message', (req, res) => {
     const { phone, message } = req.body || {};
     if (!isConnected) return res.status(503).json({ error: 'WhatsApp bağlı değil' });
     if (!phone || !message) return res.status(400).json({ error: 'Telefon ve mesaj zorunludur' });
+    const targetJid = formatJID(phone);
+    if (!targetJid) return res.status(400).json({ error: 'Geçersiz telefon numarası' });
 
     const msgId = ++messageSeq;
     const msgText = String(message);
@@ -751,7 +794,7 @@ app.post('/send-message', (req, res) => {
             if (!ready) {
                 throw new Error('WhatsApp bağlantısı gönderim sırasında kapalıydı');
             }
-            await sock.sendMessage(formatJID(phone), { text: msgText });
+            await sock.sendMessage(targetJid, { text: msgText });
             sentCount++;
             updateMessage(msgId, { status: 'sent', finishedAt: new Date().toISOString() });
             appLog(`>> Metin iletildi: ${phone}`);
@@ -766,6 +809,10 @@ app.post('/send-message', (req, res) => {
 });
 
 app.post('/send-media', (req, res) => {
+    // Bağlı değilse dosyayı diske yazmadan erken reddet
+    if (!isConnected) {
+        return res.status(503).json({ success: false, error: 'WhatsApp bağlı değil' });
+    }
     upload(req, res, async (err) => {
         const filePath = req.file?.path;
         const removeFile = () => {
@@ -774,11 +821,15 @@ app.post('/send-media', (req, res) => {
             }
         };
 
-        if (!isConnected) {
+        if (err) {
             removeFile();
-            return res.status(503).json({ success: false, error: 'WhatsApp bağlı değil' });
+            const tooBig = err.code === 'LIMIT_FILE_SIZE';
+            return res.status(tooBig ? 413 : 400).json({
+                success: false,
+                error: tooBig ? `Dosya boyutu en fazla ${UPLOAD_MAX_MB} MB olabilir` : 'Dosya alınamadı'
+            });
         }
-        if (err || !req.file) {
+        if (!req.file) {
             removeFile();
             return res.status(400).json({ success: false, error: 'Dosya alınamadı' });
         }
@@ -787,6 +838,11 @@ app.post('/send-media', (req, res) => {
         if (!phone) {
             removeFile();
             return res.status(400).json({ success: false, error: 'Telefon numarası zorunludur' });
+        }
+        const targetJid = formatJID(phone);
+        if (!targetJid) {
+            removeFile();
+            return res.status(400).json({ success: false, error: 'Geçersiz telefon numarası' });
         }
 
         const ext = path.extname(filePath).toLowerCase();
@@ -849,7 +905,7 @@ app.post('/send-media', (req, res) => {
                 const typeKey = Object.keys(messageOptions)[0];
                 appLog(`>> WhatsApp Protokolü: [${typeKey}] gönderiliyor...`);
 
-                await sock.sendMessage(formatJID(phone), messageOptions);
+                await sock.sendMessage(targetJid, messageOptions);
                 sentCount++;
                 updateMessage(msgId, { status: 'sent', finishedAt: new Date().toISOString() });
                 appLog(`>> Gönderim tamamlandı.`);
@@ -872,8 +928,43 @@ process.on('unhandledRejection', (reason) => {
     appError(`>> İşlenmeyen Promise hatası: ${reason?.message || reason}`);
 });
 process.on('uncaughtException', (err) => {
-    appError(`>> Beklenmeyen sistem hatası: ${err?.message || err}`);
+    appError(`>> Beklenmeyen sistem hatası: ${err?.stack || err?.message || err}`);
+    // Bozuk durumda çalışmaya devam etme; PM2 süreci temiz şekilde yeniden başlatsın
+    process.exit(1);
 });
 
-app.listen(PORT, () => appLog(`Sunucu aktif: ${PORT} (${HOSTNAME})${ALERTS_ENABLED ? ' | Bildirimler aktif' : ''}`));
+const server = app.listen(PORT, () => {
+    appLog(`Sunucu aktif: ${PORT} (${HOSTNAME})${ALERTS_ENABLED ? ' | Bildirimler aktif' : ''}`);
+    // PM2 wait_ready: port hazır olunca PM2'ye bildir
+    if (typeof process.send === 'function') {
+        try { process.send('ready'); } catch (e) {}
+    }
+});
+server.on('error', (err) => {
+    if (err && err.code === 'EADDRINUSE') {
+        appError(`>> Port ${PORT} kullanımda! Başka bir süreç bu portu dinliyor.`);
+    } else {
+        appError(`>> HTTP sunucu hatası: ${err?.message || err}`);
+    }
+    process.exit(1);
+});
+
 connectToWhatsApp();
+
+// Düzgün kapanış: PM2 stop/restart sırasında oturumu ve bağlantıyı temiz kapat
+let shuttingDown = false;
+function gracefulShutdown(signal) {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    appLog(`>> Kapanış sinyali alındı (${signal}), servis durduruluyor...`);
+    try { if (reconnectTimer) clearTimeout(reconnectTimer); } catch (e) {}
+    try { if (sock) sock.end(undefined); } catch (e) {}
+    try {
+        server.close(() => process.exit(0));
+        setTimeout(() => process.exit(0), 3000).unref();
+    } catch (e) {
+        process.exit(0);
+    }
+}
+process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
